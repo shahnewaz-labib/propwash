@@ -28,6 +28,7 @@ Other keys:
 |---|---|
 | Esc / Tab | Settings menu (pauses the sim) |
 | C | Line-of-sight view |
+| N | Motor sound on/off (off by default) |
 | F1 | Radio setup (live raw axes) |
 | F9 | DVR recording on/off |
 | Ctrl+Q | Quit |
@@ -90,7 +91,7 @@ in a later version, they get merged into your existing file automatically.
 | `[angle]` | Tilt limit, levelling strength, start in angle mode |
 | `[camera]` | Uptilt and horizontal FOV |
 | `[video]` | Render resolution, analog effects, fisheye, grain, VTX power, wall loss, `present_mode` (mailbox, immediate or vsync), `fps_cap` |
-| `[sound]` | On/off and volume |
+| `[sound]` | On/off (`enabled`, default off) and volume |
 | `[osd]` | Craft name, element positions on BF's 30×16 grid, horizon, sidebars, crosshairs, stats, voltage warnings |
 
 ### Importing from Betaflight

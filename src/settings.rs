@@ -126,6 +126,15 @@ fn spawn_menu(mut commands: Commands) {
     ));
 }
 
+/// Write the config back to the file without triggering a hot reload of our own write.
+fn save(cfg: &Config, watch: &mut Watch) {
+    if let Ok(s) = toml::to_string_pretty(cfg) {
+        if std::fs::write(CONFIG_PATH, s).is_ok() {
+            watch.mtime = std::fs::metadata(CONFIG_PATH).and_then(|m| m.modified()).ok();
+        }
+    }
+}
+
 fn menu_input(
     keys: Res<ButtonInput<KeyCode>>,
     mut open: ResMut<MenuOpen>,
@@ -142,13 +151,14 @@ fn menu_input(
             vtime.pause();
         } else {
             vtime.unpause();
-            // Save on close.
-            if let Ok(s) = toml::to_string_pretty(&*cfg) {
-                if std::fs::write(CONFIG_PATH, s).is_ok() {
-                    watch.mtime = std::fs::metadata(CONFIG_PATH).and_then(|m| m.modified()).ok();
-                }
-            }
+            save(&cfg, &mut watch);
         }
+    }
+    // N mutes/unmutes the motor sound while flying (saved, so it sticks).
+    if !open.0 && keys.just_pressed(KeyCode::KeyN) {
+        cfg.sound.enabled = !cfg.sound.enabled;
+        info!("motor sound {}", if cfg.sound.enabled { "on" } else { "off" });
+        save(&cfg, &mut watch);
     }
     let Ok((mut text, mut vis)) = text.single_mut() else { return };
     *vis = if open.0 { Visibility::Visible } else { Visibility::Hidden };

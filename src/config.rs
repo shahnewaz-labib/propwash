@@ -228,7 +228,7 @@ pub struct SoundConfig {
 
 impl Default for SoundConfig {
     fn default() -> Self {
-        Self { enabled: true, volume: 0.6 }
+        Self { enabled: false, volume: 0.6 }
     }
 }
 

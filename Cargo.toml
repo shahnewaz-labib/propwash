@@ -2,6 +2,8 @@
 name = "fpv-sim"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/shahnewaz-labib/propwash"
 
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui", "bevy_audio"] }

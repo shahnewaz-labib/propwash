@@ -1,4 +1,4 @@
-# fpv-sim
+# propwash
 
 A tiny-whoop FPV simulator written in Rust + Bevy 0.20. Out of the box it's tuned to fly like a
 Meteor75 Pro on a 1S pack, and it renders like analog goggles: the real Betaflight OSD font,
@@ -140,3 +140,7 @@ Performance check: run with `FPV_FPS=1` to log frame time and FPS once a second.
 
 The OSD font (`assets/betaflight.mcm`) comes from
 [betaflight-configurator](https://github.com/betaflight/betaflight-configurator) (GPL-3.0).
+
+## License
+
+GPL-3.0-or-later (see `LICENSE`), matching the bundled Betaflight OSD font.

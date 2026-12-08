@@ -1,0 +1,214 @@
+//! Radio / gamepad / keyboard → normalized stick values.
+
+use crate::config::{AxisBinding, Config};
+use bevy::input::gamepad::{AxisSettings, GamepadSettings};
+use bevy::prelude::*;
+
+/// Normalized pilot input, read every frame and consumed by the physics step.
+#[derive(Resource, Default, Debug, Clone, Copy)]
+pub struct Sticks {
+    /// 0..1
+    pub throttle: f32,
+    /// -1..1, positive = roll right / pitch forward (nose down) / yaw right
+    pub roll: f32,
+    pub pitch: f32,
+    pub yaw: f32,
+    /// Arm switch position as the pilot set it.
+    pub arm_switch: bool,
+    /// Self-levelling (ANGLE) instead of ACRO.
+    pub angle_mode: bool,
+    /// Turtle mode / crash flip switch.
+    pub turtle_switch: bool,
+    pub reset: bool,
+    pub source: InputSource,
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputSource {
+    #[default]
+    Keyboard,
+    Radio,
+}
+
+/// Keyboard throttle is stateful (held keys move it), so it lives between frames.
+#[derive(Resource, Default)]
+pub struct KeyboardState {
+    pub throttle: f32,
+    pub armed: bool,
+    /// None until the first frame, then follows the M key.
+    pub angle_mode: Option<bool>,
+    pub turtle: bool,
+    last_arm_button: bool,
+}
+
+pub struct InputPlugin;
+
+impl Plugin for InputPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Sticks>()
+            .init_resource::<KeyboardState>()
+            .add_systems(PreUpdate, raw_gamepad_settings)
+            .add_systems(Update, read_input);
+        if std::env::var_os("FPV_DUMP_AXES").is_some() {
+            app.add_systems(Update, dump_axes);
+        }
+    }
+}
+
+/// Radios have fine resolution and no stick drift: disable Bevy's default deadzone and change threshold.
+fn raw_gamepad_settings(mut pads: Query<&mut GamepadSettings, Added<GamepadSettings>>) {
+    for mut s in &mut pads {
+        if let Ok(axis) = AxisSettings::new(-1.0, 0.0, 0.0, 1.0, 0.0) {
+            s.default_axis_settings = axis;
+        }
+    }
+}
+
+pub fn parse_axis(name: &str) -> Option<GamepadAxis> {
+    Some(match name {
+        "LeftStickX" => GamepadAxis::LeftStickX,
+        "LeftStickY" => GamepadAxis::LeftStickY,
+        "LeftZ" => GamepadAxis::LeftZ,
+        "RightStickX" => GamepadAxis::RightStickX,
+        "RightStickY" => GamepadAxis::RightStickY,
+        "RightZ" => GamepadAxis::RightZ,
+        other => GamepadAxis::Other(other.strip_prefix("Other")?.parse().ok()?),
+    })
+}
+
+pub fn axis_name(axis: &GamepadAxis) -> String {
+    match axis {
+        GamepadAxis::Other(n) => format!("Other{n}"),
+        a => format!("{a:?}"),
+    }
+}
+
+/// Raw axis → -1..1 using the calibration range.
+fn read_binding(pad: &Gamepad, b: &AxisBinding) -> Option<f32> {
+    let raw = pad.get_unclamped(parse_axis(&b.axis)?)?;
+    let span = (b.max - b.min).max(1e-3);
+    let v = ((raw - b.min) / span * 2.0 - 1.0).clamp(-1.0, 1.0);
+    Some(if b.invert { -v } else { v })
+}
+
+fn deadband(v: f32, d: f32) -> f32 {
+    if v.abs() <= d { 0.0 } else { (v - d * v.signum()) / (1.0 - d) }
+}
+
+fn read_input(
+    cfg: Res<Config>,
+    keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
+    pads: Query<&Gamepad>,
+    mut kb: ResMut<KeyboardState>,
+    mut sticks: ResMut<Sticks>,
+    menu: Option<Res<crate::settings::MenuOpen>>,
+) {
+    let menu_open = menu.is_some_and(|m| m.0);
+    let ic = &cfg.input;
+    let reset_key = keys.just_pressed(KeyCode::KeyR) && !menu_open;
+    let mut key_angle = kb.angle_mode.unwrap_or(cfg.angle.start_in_angle);
+    if keys.just_pressed(KeyCode::KeyM) {
+        key_angle = !key_angle;
+    }
+    kb.angle_mode = Some(key_angle);
+    if keys.just_pressed(KeyCode::KeyT) {
+        kb.turtle = !kb.turtle;
+    }
+    let key_turtle = kb.turtle;
+
+    // Prefer the first gamepad that reports the configured stick axes (i.e. a radio).
+    for pad in &pads {
+        let (Some(t), Some(r), Some(p), Some(y)) = (
+            read_binding(pad, &ic.throttle),
+            read_binding(pad, &ic.roll),
+            read_binding(pad, &ic.pitch),
+            read_binding(pad, &ic.yaw),
+        ) else {
+            continue;
+        };
+
+        let arm_switch = if let Some(axis) = parse_axis(&ic.arm_axis) {
+            let v = pad.get_unclamped(axis).unwrap_or(0.0);
+            if ic.arm_invert { v < -ic.arm_threshold } else { v > ic.arm_threshold }
+        } else {
+            let pressed = ic.arm_button >= 0
+                && pad.pressed(GamepadButton::Other(ic.arm_button as u32));
+            if (pressed && !kb.last_arm_button) || keys.just_pressed(KeyCode::Space) {
+                kb.armed = !kb.armed;
+            }
+            kb.last_arm_button = pressed;
+            kb.armed
+        };
+        let angle_mode = match parse_axis(&ic.mode_axis) {
+            Some(axis) => pad.get_unclamped(axis).unwrap_or(0.0) > ic.mode_threshold,
+            None => key_angle,
+        };
+        let turtle_switch = match parse_axis(&ic.turtle_axis) {
+            Some(axis) => pad.get_unclamped(axis).unwrap_or(0.0) > 0.5,
+            None => key_turtle,
+        };
+        let reset_btn = ic.reset_button >= 0
+            && pad.just_pressed(GamepadButton::Other(ic.reset_button as u32));
+
+        *sticks = Sticks {
+            throttle: (t + 1.0) * 0.5,
+            roll: deadband(r, ic.deadband),
+            pitch: deadband(p, ic.deadband),
+            yaw: deadband(y, ic.deadband),
+            arm_switch,
+            angle_mode,
+            turtle_switch,
+            reset: reset_key || reset_btn,
+            source: InputSource::Radio,
+        };
+        return;
+    }
+
+    // Keyboard fallback: W/S throttle, A/D yaw, arrows pitch & roll, Space arm.
+    let dt = time.delta_secs();
+    let axis = |pos: KeyCode, neg: KeyCode| {
+        if menu_open { 0.0 } else { (keys.pressed(pos) as i32 - keys.pressed(neg) as i32) as f32 }
+    };
+    kb.throttle = (kb.throttle + axis(KeyCode::KeyW, KeyCode::KeyS) * dt * 0.8).clamp(0.0, 1.0);
+    if keys.just_pressed(KeyCode::KeyX) {
+        kb.throttle = 0.0;
+    }
+    if keys.just_pressed(KeyCode::Space) {
+        kb.armed = !kb.armed;
+    }
+    *sticks = Sticks {
+        throttle: kb.throttle,
+        roll: axis(KeyCode::ArrowRight, KeyCode::ArrowLeft) * 0.6,
+        pitch: axis(KeyCode::ArrowUp, KeyCode::ArrowDown) * 0.6,
+        yaw: axis(KeyCode::KeyD, KeyCode::KeyA) * 0.6,
+        arm_switch: kb.armed,
+        angle_mode: key_angle,
+        turtle_switch: key_turtle,
+        reset: reset_key,
+        source: InputSource::Keyboard,
+    };
+}
+
+
+/// Debug aid: `FPV_DUMP_AXES=1` prints every raw gamepad axis twice a second.
+fn dump_axes(time: Res<Time>, mut acc: Local<f32>, pads: Query<(Option<&Name>, &Gamepad)>) {
+    *acc += time.delta_secs();
+    if *acc < 0.5 {
+        return;
+    }
+    *acc = 0.0;
+    for (name, pad) in &pads {
+        let mut axes: Vec<String> = pad
+            .analog()
+            .all_axes_and_values()
+            .filter_map(|(i, v)| match i {
+                bevy::input::gamepad::GamepadInput::Axis(a) => Some(format!("{}={v:+.2}", axis_name(a))),
+                _ => None,
+            })
+            .collect();
+        axes.sort();
+        let buttons: Vec<String> = pad.get_pressed().map(|b| format!("{b:?}")).collect();
+        println!("AXES {} | {} | btn {}", name.map_or("?", |n| n.as_str()), axes.join(" "), buttons.join(","));
+    }
+}

@@ -1,0 +1,23 @@
+[package]
+name = "fpv-sim"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui", "bevy_audio"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+raw-window-handle = "0.6"
+
+[profile.dev]
+opt-level = 1
+debug = false
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+# Keep build output small (Bevy with debuginfo is several GB).
+[profile.release]
+debug = false
+strip = true

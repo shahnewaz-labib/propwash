@@ -1,0 +1,245 @@
+//! Live settings: `fpv-sim.toml` is hot-reloaded when it changes on disk, and Tab opens an in-game
+//! menu (pauses the sim) that edits the same settings and saves them back to the file.
+
+use crate::config::{Config, CONFIG_PATH};
+use crate::video::VideoTarget;
+use crate::world::{spawn_map, load_map, MapEntity};
+use bevy::prelude::*;
+use bevy::render::render_resource::Extent3d;
+use bevy::window::{PresentMode, PrimaryWindow};
+use std::time::SystemTime;
+
+/// Whether the settings menu is open (input and Esc handling check this).
+#[derive(Resource, Default)]
+pub struct MenuOpen(pub bool);
+
+#[derive(Resource)]
+struct Watch {
+    mtime: Option<SystemTime>,
+    timer: Timer,
+}
+
+#[derive(Resource, Default)]
+struct Menu {
+    selected: usize,
+}
+
+#[derive(Component)]
+struct MenuText;
+
+struct Item {
+    label: &'static str,
+    get: fn(&Config) -> String,
+    /// Adjust by a step in direction `d` (-1 / +1).
+    adjust: fn(&mut Config, i32),
+}
+
+fn step(v: &mut f32, d: i32, by: f32, lo: f32, hi: f32) {
+    *v = ((*v + d as f32 * by) / by).round() * by;
+    *v = v.clamp(lo, hi);
+}
+
+fn cycle<T: PartialEq + Clone>(cur: &T, options: &[T], d: i32) -> T {
+    let i = options.iter().position(|o| o == cur).unwrap_or(0) as i32;
+    options[((i + d).rem_euclid(options.len() as i32)) as usize].clone()
+}
+
+fn maps_available() -> Vec<String> {
+    let mut v = vec![String::new()];
+    if let Ok(dir) = std::fs::read_dir("maps") {
+        let mut files: Vec<String> = dir
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        v.extend(files);
+    }
+    v
+}
+
+fn items() -> Vec<Item> {
+    let onoff = |b: bool| if b { "ON".to_string() } else { "OFF".to_string() };
+    let _ = onoff;
+    vec![
+        Item { label: "Roll/pitch center rate", get: |c| format!("{:.0} deg/s", c.rates.center[0]), adjust: |c, d| { step(&mut c.rates.center[0], d, 10.0, 10.0, 1500.0); c.rates.center[1] = c.rates.center[0]; } },
+        Item { label: "Roll/pitch max rate", get: |c| format!("{:.0} deg/s", c.rates.max[0]), adjust: |c, d| { step(&mut c.rates.max[0], d, 10.0, 100.0, 2000.0); c.rates.max[1] = c.rates.max[0]; } },
+        Item { label: "Roll/pitch expo", get: |c| format!("{:.2}", c.rates.expo[0]), adjust: |c, d| { step(&mut c.rates.expo[0], d, 0.05, 0.0, 1.0); c.rates.expo[1] = c.rates.expo[0]; } },
+        Item { label: "Yaw center rate", get: |c| format!("{:.0} deg/s", c.rates.center[2]), adjust: |c, d| step(&mut c.rates.center[2], d, 10.0, 10.0, 1500.0) },
+        Item { label: "Yaw max rate", get: |c| format!("{:.0} deg/s", c.rates.max[2]), adjust: |c, d| step(&mut c.rates.max[2], d, 10.0, 100.0, 2000.0) },
+        Item { label: "Throttle mid", get: |c| format!("{:.2}", c.rates.throttle_mid), adjust: |c, d| step(&mut c.rates.throttle_mid, d, 0.05, 0.1, 0.9) },
+        Item { label: "Throttle expo", get: |c| format!("{:.2}", c.rates.throttle_expo), adjust: |c, d| step(&mut c.rates.throttle_expo, d, 0.05, 0.0, 1.0) },
+        Item { label: "Throttle limit", get: |c| format!("{:.0}%", c.rates.throttle_limit * 100.0), adjust: |c, d| step(&mut c.rates.throttle_limit, d, 0.05, 0.3, 1.0) },
+        Item { label: "Camera uptilt", get: |c| format!("{:.0} deg", c.camera.uptilt), adjust: |c, d| step(&mut c.camera.uptilt, d, 1.0, -10.0, 60.0) },
+        Item { label: "Field of view", get: |c| format!("{:.0} deg", c.camera.fov), adjust: |c, d| step(&mut c.camera.fov, d, 5.0, 60.0, 160.0) },
+        Item { label: "Fisheye lens", get: |c| if c.video.fisheye { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.video.fisheye = !c.video.fisheye },
+        Item { label: "Analog video effects", get: |c| if c.video.analog { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.video.analog = !c.video.analog },
+        Item { label: "Grain", get: |c| format!("{:.2}", c.video.grain), adjust: |c, d| step(&mut c.video.grain, d, 0.01, 0.0, 0.3) },
+        Item {
+            label: "Render resolution",
+            get: |c| format!("{}x{}", c.video.width, c.video.height),
+            adjust: |c, d| {
+                let opts = [(480, 360), (640, 480), (800, 600), (960, 720), (1280, 960), (1600, 1200)];
+                let (w, h) = cycle(&(c.video.width, c.video.height), &opts, d);
+                c.video.width = w;
+                c.video.height = h;
+            },
+        },
+        Item { label: "FPS cap", get: |c| if c.video.fps_cap > 0.0 { format!("{:.0}", c.video.fps_cap) } else { "off".into() }, adjust: |c, d| c.video.fps_cap = cycle(&c.video.fps_cap, &[0.0, 60.0, 90.0, 120.0, 144.0, 165.0, 240.0], d) },
+        Item { label: "Present mode", get: |c| c.video.present_mode.clone(), adjust: |c, d| c.video.present_mode = cycle(&c.video.present_mode, &["mailbox".to_string(), "immediate".into(), "vsync".into()], d) },
+        Item { label: "VTX power", get: |c| format!("{:.0} dBm ({:.0} mW)", c.video.vtx_power_dbm, 10f32.powf(c.video.vtx_power_dbm / 10.0)), adjust: |c, d| step(&mut c.video.vtx_power_dbm, d, 1.0, 0.0, 30.0) },
+        Item { label: "Propwash", get: |c| format!("{:.1}", c.quad.propwash), adjust: |c, d| step(&mut c.quad.propwash, d, 0.1, 0.0, 3.0) },
+        Item { label: "Angle mode tilt limit", get: |c| format!("{:.0} deg", c.angle.limit), adjust: |c, d| step(&mut c.angle.limit, d, 5.0, 10.0, 85.0) },
+        Item { label: "Start in angle mode", get: |c| if c.angle.start_in_angle { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.angle.start_in_angle = !c.angle.start_in_angle },
+        Item { label: "Turtle power", get: |c| format!("{:.0}%", c.quad.turtle_power * 100.0), adjust: |c, d| step(&mut c.quad.turtle_power, d, 0.05, 0.1, 1.0) },
+        Item { label: "Motor sound", get: |c| if c.sound.enabled { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.sound.enabled = !c.sound.enabled },
+        Item { label: "Volume", get: |c| format!("{:.0}%", c.sound.volume * 100.0), adjust: |c, d| step(&mut c.sound.volume, d, 0.05, 0.0, 1.0) },
+        Item { label: "Ghost of best lap", get: |c| if c.ghost { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.ghost = !c.ghost },
+        Item { label: "Map", get: |c| if c.map.is_empty() { "built-in house".into() } else { c.map.clone() }, adjust: |c, d| c.map = cycle(&c.map, &maps_available(), d) },
+    ]
+}
+
+pub struct SettingsPlugin;
+
+impl Plugin for SettingsPlugin {
+    fn build(&self, app: &mut App) {
+        let mtime = std::fs::metadata(CONFIG_PATH).and_then(|m| m.modified()).ok();
+        app.init_resource::<MenuOpen>()
+            .init_resource::<Menu>()
+            .insert_resource(Watch { mtime, timer: Timer::from_seconds(0.5, TimerMode::Repeating) })
+            .add_systems(Startup, spawn_menu)
+            .add_systems(Update, (menu_input, watch_file, apply_changes).chain());
+    }
+}
+
+fn spawn_menu(mut commands: Commands) {
+    commands.spawn((
+        MenuText,
+        Text::new(""),
+        TextFont { font_size: bevy::text::FontSize::Px(20.0), ..default() },
+        TextColor(Color::srgb(0.9, 1.0, 0.9)),
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.82)),
+        Node { position_type: PositionType::Absolute, left: px(30), top: px(30), padding: UiRect::all(px(16)), ..default() },
+        GlobalZIndex(30),
+        Visibility::Hidden,
+    ));
+}
+
+fn menu_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut open: ResMut<MenuOpen>,
+    mut menu: ResMut<Menu>,
+    mut cfg: ResMut<Config>,
+    mut watch: ResMut<Watch>,
+    mut vtime: ResMut<Time<Virtual>>,
+    mut text: Query<(&mut Text, &mut Visibility), With<MenuText>>,
+) {
+    let toggle = keys.just_pressed(KeyCode::Tab) || keys.just_pressed(KeyCode::Escape);
+    if toggle {
+        open.0 = !open.0;
+        if open.0 {
+            vtime.pause();
+        } else {
+            vtime.unpause();
+            // Save on close.
+            if let Ok(s) = toml::to_string_pretty(&*cfg) {
+                if std::fs::write(CONFIG_PATH, s).is_ok() {
+                    watch.mtime = std::fs::metadata(CONFIG_PATH).and_then(|m| m.modified()).ok();
+                }
+            }
+        }
+    }
+    let Ok((mut text, mut vis)) = text.single_mut() else { return };
+    *vis = if open.0 { Visibility::Visible } else { Visibility::Hidden };
+    if !open.0 {
+        return;
+    }
+    let list = items();
+    if keys.just_pressed(KeyCode::ArrowDown) {
+        menu.selected = (menu.selected + 1) % list.len();
+    }
+    if keys.just_pressed(KeyCode::ArrowUp) {
+        menu.selected = (menu.selected + list.len() - 1) % list.len();
+    }
+    let d = keys.just_pressed(KeyCode::ArrowRight) as i32 - keys.just_pressed(KeyCode::ArrowLeft) as i32
+        + keys.just_pressed(KeyCode::Enter) as i32;
+    if d != 0 {
+        (list[menu.selected].adjust)(&mut cfg, d.signum());
+    }
+    let mut s = String::from("SETTINGS   (paused)   Up/Down select   Left/Right change   Esc save & close   Ctrl+Q quit\n\n");
+    for (i, item) in list.iter().enumerate() {
+        let mark = if i == menu.selected { ">" } else { " " };
+        s += &format!("{mark} {:<26} {}\n", item.label, (item.get)(&cfg));
+    }
+    text.0 = s;
+}
+
+/// Reload fpv-sim.toml when it changes on disk (e.g. you edit it while flying).
+fn watch_file(time: Res<Time<Real>>, mut watch: ResMut<Watch>, mut cfg: ResMut<Config>) {
+    if !watch.timer.tick(time.delta()).just_finished() {
+        return;
+    }
+    let mtime = std::fs::metadata(CONFIG_PATH).and_then(|m| m.modified()).ok();
+    if mtime == watch.mtime {
+        return;
+    }
+    watch.mtime = mtime;
+    match std::fs::read_to_string(CONFIG_PATH).map_err(|e| e.to_string()).and_then(|t| toml::from_str::<Config>(&t).map_err(|e| e.to_string())) {
+        Ok(new) => {
+            *cfg = new;
+            info!("reloaded {CONFIG_PATH}");
+        }
+        Err(e) => warn!("{CONFIG_PATH} has an error, keeping current settings: {e}"),
+    }
+}
+
+/// Settings that need more than reading the config each frame: map, render size, present mode.
+#[allow(clippy::too_many_arguments)]
+fn apply_changes(
+    cfg: Res<Config>,
+    mut last: Local<Option<Config>>,
+    mut commands: Commands,
+    map_entities: Query<Entity, With<MapEntity>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut ambient: ResMut<GlobalAmbientLight>,
+    target: Res<VideoTarget>,
+    mut window: Query<&mut Window, With<PrimaryWindow>>,
+) {
+    let Some(prev) = last.as_ref() else {
+        *last = Some(cfg.clone());
+        return;
+    };
+    if !cfg.is_changed() {
+        return;
+    }
+    if prev.map != cfg.map {
+        for e in &map_entities {
+            commands.entity(e).despawn();
+        }
+        let map = load_map(&cfg.map);
+        ambient.brightness = map.ambient;
+        spawn_map(&map, &mut commands, &mut meshes, &mut mats, &mut images);
+    }
+    if (prev.video.width, prev.video.height) != (cfg.video.width, cfg.video.height) {
+        if let Some(mut img) = images.get_mut(&target.0) {
+            img.resize(Extent3d { width: cfg.video.width.clamp(160, 3840), height: cfg.video.height.clamp(120, 2160), depth_or_array_layers: 1 });
+        }
+    }
+    if prev.video.present_mode != cfg.video.present_mode {
+        if let Ok(mut w) = window.single_mut() {
+            w.present_mode = present_mode(&cfg.video.present_mode);
+        }
+    }
+    *last = Some(cfg.clone());
+}
+
+pub fn present_mode(name: &str) -> PresentMode {
+    match name {
+        "vsync" => PresentMode::AutoVsync,
+        "immediate" => PresentMode::Immediate,
+        _ => PresentMode::Mailbox,
+    }
+}

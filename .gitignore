@@ -1,0 +1,7 @@
+/target
+
+# per-user / generated
+fpv-sim.toml
+ghosts/
+*.wav
+*.mp4

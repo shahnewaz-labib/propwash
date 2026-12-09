@@ -343,6 +343,9 @@ fn digital_camera(
                 DigitalCam,
                 Bloom { intensity: 0.05, ..Bloom::NATURAL },
                 ContrastAdaptiveSharpening { enabled: true, sharpening_strength: 0.3, denoise: false },
+                // the picture is rendered above display resolution and filtered down by the lens
+                // pass (supersampling), so MSAA would only cost time
+                Msaa::Off,
                 ColorGrading {
                     global: ColorGradingGlobal { post_saturation: 1.12, ..default() },
                     shadows: section,
@@ -358,7 +361,7 @@ fn digital_camera(
             *applied = Some((base, cfg.video.motion_blur));
         } else if has_ae {
             let mut ec = commands.entity(e);
-            ec.remove::<(DigitalCam, Bloom, ContrastAdaptiveSharpening, MotionBlur)>().insert(ColorGrading::default());
+            ec.remove::<(DigitalCam, Bloom, ContrastAdaptiveSharpening, MotionBlur)>().insert((ColorGrading::default(), Msaa::Sample4));
             if outdoor.atmosphere.is_none() {
                 ec.remove::<bevy::camera::Hdr>();
             }

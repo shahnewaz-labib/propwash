@@ -215,13 +215,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let floor_col = vec3<f32>(0.022, 0.03, 0.014) * (0.8 + 0.4 * n_fine.g);
     col = mix(col, floor_col, smoothstep(0.35, 0.8, dens));
     if (dens > 0.02) {
-        let detail = 1.0 - smoothstep(0.25, 0.7, fw / land.trees.y);
+        let detail = 1.0 - smoothstep(0.15, 0.45, fw / land.trees.y);
         let painted = smoothstep(land.trees.x * 0.92, land.trees.x * 1.02, dist);
         // the average canopy, darkened by the shade inside and between the crowns
         let avg = vec3<f32>(0.036, 0.05, 0.02) * (0.85 + 0.3 * n_macro.b) * (0.9 + 0.2 * n_mid.a);
         var crown = avg;
         var cover = min(dens * 1.05, 0.92);
-        if (detail > 0.0) {
+        // (under the 3D trees the painted crowns are hidden: skip the work)
+        if (detail > 0.0 && painted > 0.0) {
             let c = canopy(p);
             crown = mix(avg, c.color * 0.7, detail);
             cover = mix(cover, c.cover, detail);
@@ -238,7 +239,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let beach = mix(vec3<f32>(0.3, 0.28, 0.25), vec3<f32>(0.4, 0.37, 0.32), n_fine.r) * (0.85 + 0.3 * n_grain.b) * (1.0 - 0.45 * wet);
     col = mix(col, beach, smoothstep(0.3, 0.7, cb.g));
     let town = mix(vec3<f32>(0.17, 0.17, 0.17), vec3<f32>(0.26, 0.25, 0.23), n_fine.g);
-    col = mix(col, mix(town, vec3<f32>(0.1, 0.13, 0.05), smoothstep(0.55, 0.75, n_mid.r) * 0.6), smoothstep(0.3, 0.7, ca.b));
+    // town: yards, gardens and lawns between concrete and asphalt lots
+    let yards = smoothstep(0.38, 0.62, n_mid.r * 0.6 + n_fine.g * 0.4);
+    col = mix(col, mix(town, gardens(p, seed), yards), smoothstep(0.3, 0.7, ca.b));
     let rock = mix(vec3<f32>(0.17, 0.16, 0.14), vec3<f32>(0.27, 0.25, 0.22), n_fine.a) * (0.85 + 0.3 * n_mid.g);
     col = mix(col, rock, smoothstep(0.35, 0.75, cb.b));
     let snow = smoothstep(2500.0, 2700.0, P.y + 250.0 * n_macro.r) * (1.0 - smoothstep(0.5, 0.75, slope));

@@ -283,7 +283,7 @@ fn five_inch_model(parent: &mut ChildSpawnerCommands, meshes: &mut Assets<Mesh>,
 
 /// A thin wing/tail panel: trapezoid planform with a rounded-ish section (a flattened box with
 /// bevelled edges is enough at FPV distances). Spans along +X from the root, chord along Z.
-fn panel(span: f32, root: f32, tip: f32, thick: f32, sweep: f32) -> Mesh {
+fn panel(span: f32, root: f32, tip: f32, thick: f32, sweep: f32, mirror: bool) -> Mesh {
     use bevy::mesh::{Indices, PrimitiveTopology};
     let lead = |x: f32| -x * sweep.tan();
     // section points (z offset fraction of chord, y fraction of thickness): leading edge rounded
@@ -294,7 +294,7 @@ fn panel(span: f32, root: f32, tip: f32, thick: f32, sweep: f32) -> Mesh {
         let chord = if k == 0 { root } else { tip };
         let z0 = lead(x) - chord * 0.35;
         for (fz, fy) in section {
-            pos.push([x, fy * thick * if k == 0 { 1.0 } else { 0.7 }, z0 + fz * chord]);
+            pos.push([if mirror { -x } else { x }, fy * thick * if k == 0 { 1.0 } else { 0.7 }, z0 + fz * chord]);
         }
     }
     let n = section.len() as u32;
@@ -304,6 +304,11 @@ fn panel(span: f32, root: f32, tip: f32, thick: f32, sweep: f32) -> Mesh {
     }
     for i in 1..n - 1 {
         idx.extend_from_slice(&[0, i + 1, i, n, n + i, n + i + 1]);
+    }
+    if mirror {
+        for t in idx.chunks_mut(3) {
+            t.swap(1, 2);
+        }
     }
     let mut m = Mesh::new(PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default());
     m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
@@ -327,9 +332,9 @@ fn dolphin_model(parent: &mut ChildSpawnerCommands, meshes: &mut Assets<Mesh>, m
     parent.spawn((Mesh3d(meshes.add(Cylinder::new(0.012, 0.02))), MeshMaterial3d(lens), Transform::from_xyz(0.0, 0.02, -0.315).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2))));
     // forward-swept wing panels on top of the pod, orange tips
     let sweep = 7f32.to_radians();
-    let wing = meshes.add(panel(0.39, 0.2, 0.13, 0.024, -sweep));
     for side in [1.0f32, -1.0] {
-        parent.spawn((Mesh3d(wing.clone()), MeshMaterial3d(foam.clone()), Transform::from_xyz(side * 0.03, 0.05, 0.02).with_scale(Vec3::new(side, 1.0, 1.0))));
+        let wing = meshes.add(panel(0.39, 0.2, 0.13, 0.024, sweep, side < 0.0));
+        parent.spawn((Mesh3d(wing), MeshMaterial3d(foam.clone()), Transform::from_xyz(side * 0.03, 0.05, 0.02)));
         parent.spawn((
             Mesh3d(meshes.add(Cuboid::new(0.05, 0.016, 0.12))),
             MeshMaterial3d(accent.clone()),
@@ -344,12 +349,13 @@ fn dolphin_model(parent: &mut ChildSpawnerCommands, meshes: &mut Assets<Mesh>, m
     }
     // tail boom and V-tail
     parent.spawn((Mesh3d(meshes.add(Cylinder::new(0.009, 0.36))), MeshMaterial3d(carbon.clone()), Transform::from_xyz(0.0, 0.0, 0.3).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2))));
-    let fin = meshes.add(panel(0.15, 0.1, 0.06, 0.01, -0.35));
     for side in [1.0f32, -1.0] {
+        // ruddervators raised 35 deg above the horizontal, swept back
+        let fin = meshes.add(panel(0.15, 0.1, 0.06, 0.01, -0.35, side < 0.0));
         parent.spawn((
-            Mesh3d(fin.clone()),
+            Mesh3d(fin),
             MeshMaterial3d(foam.clone()),
-            Transform::from_xyz(side * 0.008, 0.005, 0.46).with_rotation(Quat::from_rotation_z(side * 35f32.to_radians())).with_scale(Vec3::new(side, 1.0, 1.0)),
+            Transform::from_xyz(side * 0.008, 0.005, 0.46).with_rotation(Quat::from_rotation_z(side * 35f32.to_radians())),
         ));
     }
     // pusher motor on a pylon behind the wing, prop disc above the boom

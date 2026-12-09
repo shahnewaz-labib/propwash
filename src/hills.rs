@@ -936,8 +936,8 @@ impl Hills {
                 }
                 let beachward = 1.0 - ((p.x - (tc.x - across)) / (across * 2.0)).clamp(0.0, 1.0);
                 let central = 1.0 - ((p.y - tc.y).abs() / along).clamp(0.0, 1.0);
-                let block = rand() < 0.04 + 0.3 * beachward * central;
-                let floors = if block { 5 + (rand() * 6.0 + 6.0 * beachward * central * rand()) as u32 } else { 1 + (rand() * 2.2) as u32 };
+                let block = rand() < 0.03 + 0.16 * beachward * central;
+                let floors = if block { 4 + (rand() * 5.0 + 5.0 * beachward * central * rand()) as u32 } else { 1 + (rand() * 2.6) as u32 };
                 let size = if block { Vec2::new(14.0 + rand() * 10.0, 11.0 + rand() * 5.0) } else { Vec2::new(8.0 + rand() * 4.0, 7.0 + rand() * 3.0) };
                 take(&mut taken, p);
                 houses.push(House { pos: Vec3::new(p.x, self.grid_height(p), p.y), yaw: 0.0, size, floors, style: (rand() * 1000.0) as u32, block });
@@ -1123,7 +1123,8 @@ impl Hills {
         // the launch hill: open grass
         let open = 1.0 - smoothstep(60.0, 110.0, p.distance(spawn));
         let keep = (1.0 - gravel) * (1.0 - beach) * (1.0 - town) * (1.0 - open);
-        let forest = (forest * keep * (1.0 - tea)).min(1.0 - rock.min(1.0));
+        // street trees and gardens in town
+        let forest = (forest * keep * (1.0 - tea)).max(town * 0.2 * smoothstep(0.3, 0.7, n2)).min(1.0 - rock.min(1.0));
         (
             [forest, fields * keep * (1.0 - gardens * 0.5), town, tea * keep],
             [gravel, beach * (h > -1.0) as i32 as f32, rock.min(1.0), gardens * (1.0 - town)],

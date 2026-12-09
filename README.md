@@ -1,7 +1,7 @@
 # propwash
 
 An FPV simulator written in Rust + Bevy 0.20. Pick a drone on the main menu: a Meteor75 Pro
-tiny whoop on 1S, or a 6S 5" freestyle quad, and it renders like analog goggles (the real Betaflight OSD font,
+tiny whoop on 1S, a 6S 5" freestyle quad, or an AtomRC Dolphin FPV plane, and it renders like analog goggles (the real Betaflight OSD font,
 fisheye lens, grain, and video breakup behind walls) or, in digital mode, like HD goggles.
 
 ```
@@ -11,6 +11,7 @@ cargo run --release -- --sound-preview a.wav  # render 9 s of motor sound (idle,
 cargo run --release -- --map maps/garage.toml # fly a map without changing the config
 cargo run --release -- --tour garage.mp4 --map maps/garage.toml   # render a fly-through video
 cargo run --release -- --still 0,25,-80,180,-6 shot.png --map maps/coast.toml  # one frame from x,y,z,yaw,pitch
+cargo run --release -- --map maps/hills.toml  # 20 km of Black Sea coast and hills (made for the plane)
 ```
 
 ## Main menu
@@ -22,6 +23,18 @@ The sim opens on a main menu (keyboard arrows + Enter, or the radio sticks):
   - *BetaFPV Meteor75 Pro*: 1S 75 mm tiny whoop, 32 g, ducted props.
   - *5" Freestyle*: 6S, 2207 1950KV motors, 5.1" props, 650 g, about 10:1 thrust-to-weight. It
     hovers near 19% throttle and reaches about 120 km/h.
+  - *AtomRC Dolphin*: 845 mm fixed wing on 4S Li-ion, pusher prop and V-tail. It flies on a real
+    fixed-wing model (lift and drag with a stall, stability and damping derivatives, control
+    surfaces, a prop that unloads with speed, gusty air) through an INAV-like flight controller:
+    - *ANGLE*: the roll stick sets the bank (up to 55 deg) and the turn is coordinated for you;
+      the pitch stick sets the climb angle, so centred sticks fly level at any speed.
+    - *ACRO*: the sticks set roll / pitch / yaw rates, with turn assist.
+    - *Hand launch*: the plane starts in your hand. Arm, push the throttle up past a third and it's
+      thrown; launch mode holds a 15 deg climb with the wings level for 2.5 s (or until you move
+      the sticks). After a landing, R puts it back in your hand.
+
+    It cruises around 65 km/h on half throttle (4-5 A, 40+ minutes on 5000 mAh), tops out near
+    120 km/h and glides at about 9:1. On the keyboard it starts in ANGLE.
 
   Picking a drone loads its physics into `[quad]`, plus its camera uptilt and OSD craft name.
 - **Map** cycles the maps, with a description of each.

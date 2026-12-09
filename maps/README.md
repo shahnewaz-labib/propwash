@@ -9,6 +9,7 @@
 | `warehouse.toml` | 30 × 20 m bando: racking with open bays, mezzanine with open stairs, scaffold tower, containers |
 | `backyard.toml` | Outdoor, with sun and sky: trampoline, swing set, a shed to fly through, trees |
 | `coast.toml` | Ocean shore: a bay with a pier, sea stacks and dunes, mountains behind; terrain, ocean and a physically based sky |
+| `hills.toml` | Black Sea Hills: 20 km of coast for the plane: pebble beach and town, forested foothills with villages and tea terraces, river valleys, a motorway on viaducts, hazy mountains |
 
 Pick one in the Esc menu (**Map**) or set `map = "maps/garage.toml"` in `fpv-sim.toml`.
 
@@ -159,6 +160,47 @@ illuminance = 130000.0    # real sunlight in lux: the atmosphere dims and colour
 
 With `[atmosphere]` the map is lit in real time (nothing is baked). The ocean fills everything
 below `sea_level`, and hitting the water counts as hitting the ground.
+
+#### Hills terrain
+
+`style = "hills"` builds a whole stretch of coast instead of a bay: a procedural landform (sea
+floor, beach, coastal plain, foothills, mountains) with river valleys carved in, eroded by a
+water-droplet simulation on a ~16 m grid, then roads routed over it with A* (grades cost a lot,
+so village roads wind up the hills), villages along the roads, a town on the plain, and a land
+cover map (forest, fields, tea, gravel, beach, rock) the land shader paints from. The terrain is
+streamed as a quadtree of chunks around the camera (2.5 m triangles nearby, kilometres at the
+horizon); 3D trees within ~850 m stand exactly on the painted forest crowns. Trees and houses are
+solid. The eroded grid is cached in `~/.cache/propwash` (about 5 s to build the first time).
+
+```toml
+[terrain]
+style = "hills"
+
+[terrain.hills]
+seed = 3
+coast_x = -2600           # the coastline runs north-south near this x (sea to the west, -X)
+plain_width = 1300        # flat coastal plain between the beach and the hills
+hill_height = 650
+mountain_height = 2000
+mountain_distance = 9000  # how far behind the first hills the mountains rise
+size = 20480              # the detailed (eroded) square, its centre and grid cells per side
+center = [4000, 0]
+cells = 1280
+droplets = 700000         # erosion droplets: more = deeper, more branched gullies
+hill_roads = 22           # village roads routed up into the hills
+houses = 5000
+
+[atmosphere]
+exposure = 14.2
+shadow_distance = 1100.0  # sun shadow reach (m) and the first cascade's far end
+first_cascade = 25.0
+haze = 3.0                # more aerosol than clear air: a pale, sunlit haze
+visibility = 22000.0      # with haze: distance fog (m)
+sky_light = 3.0           # sky light multiplier (stands in for bounce light)
+```
+
+A hills map picks its own launch hill (a grassy top near a road, with pampas grass and a parked
+car): `spawn` and `pilot` are offsets from it.
 
 On terrain maps, the spawn height and the pilot's height are measured above the ground. Add
 `agl = true` to a box, cylinder or gate to measure its heights above the ground under it

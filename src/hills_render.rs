@@ -21,11 +21,11 @@ const ROOT: f32 = 81920.0;
 const MAX_LEVEL: u8 = 9;
 const CELLS: usize = 64;
 /// Split a chunk when the camera is closer than this many chunk sizes.
-const SPLIT: f32 = 2.0;
+const SPLIT: f32 = 1.7;
 /// Trees: cell size (one tree candidate per cell; must match land.wesl), tile size, range.
 pub const TREE_CELL: f32 = 8.0;
 const TREE_TILE: f32 = 256.0;
-pub const TREE_RANGE: f32 = 950.0;
+pub const TREE_RANGE: f32 = 850.0;
 
 // ---------------------------------------------------------------------------
 // Land material
@@ -285,8 +285,8 @@ pub struct HillsStream {
     built: HashMap<Key, (Entity, u32)>,
     pending: HashMap<Key, Task<(Mesh, f32)>>,
     frame: u32,
-    trees: HashMap<(i32, i32), Entity>,
-    tree_pending: HashMap<(i32, i32), Task<Option<Mesh>>>,
+    trees: HashMap<(i32, i32), (Entity, bool)>,
+    tree_pending: HashMap<(i32, i32), (Task<Option<Mesh>>, bool)>,
     tree_mat: Handle<StandardMaterial>,
 }
 
@@ -301,7 +301,8 @@ fn spawn_chunk(commands: &mut Commands, meshes: &mut Assets<Mesh>, s: &HillsStre
         Transform::from_xyz(mid.x, 0.0, mid.y),
         Visibility::Hidden,
     ));
-    if top < -2.0 {
+    // underwater, or so big (far) that its shadows would fall outside the cascades anyway
+    if top < -2.0 || k.size() > 2000.0 {
         e.insert(NotShadowCaster);
     }
     e.id()
@@ -401,14 +402,15 @@ pub fn spawn_hills(
             .chunks(tiles.len().div_ceil(threads).max(1))
             .map(|part| {
                 let h = &h;
-                scope.spawn(move || part.iter().map(|&t| (t, tree_tile_mesh(h, t))).collect::<Vec<_>>())
+                scope.spawn(move || part.iter().map(|&t| (t, tree_tile_mesh(h, t, tile_dist(t, spawn_eye.pos) < TREE_NEAR))).collect::<Vec<_>>())
             })
             .collect();
         handles.into_iter().flat_map(|t| t.join().unwrap()).collect()
     });
     for (t, m) in tree_built {
-        let e = spawn_tree_tile(commands, meshes, &stream.tree_mat, t, m);
-        stream.trees.insert(t, e);
+        let hi = tile_dist(t, spawn_eye.pos) < TREE_NEAR;
+        let e = spawn_tree_tile(commands, meshes, &stream.tree_mat, t, m, hi);
+        stream.trees.insert(t, (e, hi));
     }
     let n_chunks = stream.built.len();
     commands.insert_resource(stream);
@@ -434,7 +436,16 @@ pub fn stream(
     let pool = AsyncComputeTaskPool::get();
 
     // finished chunk builds
-    let finished: Vec<(Key, (Mesh, f32))> = s.pending.iter_mut().filter_map(|(k, t)| block_on(future::poll_once(t)).map(|r| (*k, r))).collect();
+    // a few per frame: uploading many meshes at once makes a visible hitch
+    let mut finished: Vec<(Key, (Mesh, f32))> = Vec::new();
+    for (k, t) in s.pending.iter_mut() {
+        if finished.len() >= 6 {
+            break;
+        }
+        if let Some(r) = block_on(future::poll_once(t)) {
+            finished.push((*k, r));
+        }
+    }
     for (k, (m, top)) in finished {
         s.pending.remove(&k);
         let ent = spawn_chunk(&mut commands, &mut meshes, &s, k, m, top);
@@ -518,18 +529,29 @@ pub fn stream(
         }
     }
 
-    // trees
+    // trees: tiles in range, detailed near the camera; a tile is swapped when its new mesh is in
     let tiles = tree_tiles_near(e.pos);
     let want: HashSet<(i32, i32)> = tiles.iter().copied().collect();
-    let done: Vec<((i32, i32), Option<Mesh>)> = s.tree_pending.iter_mut().filter_map(|(k, t)| block_on(future::poll_once(t)).map(|m| (*k, m))).collect();
-    for (t, m) in done {
+    let mut done: Vec<((i32, i32), Option<Mesh>, bool)> = Vec::new();
+    for (k, (t, hi)) in s.tree_pending.iter_mut() {
+        if done.len() >= 1 {
+            break;
+        }
+        if let Some(m) = block_on(future::poll_once(t)) {
+            done.push((*k, m, *hi));
+        }
+    }
+    for (t, m, hi) in done {
         s.tree_pending.remove(&t);
-        let ent = spawn_tree_tile(&mut commands, &mut meshes, &s.tree_mat, t, m);
-        s.trees.insert(t, ent);
+        if let Some((old, _)) = s.trees.remove(&t) {
+            commands.entity(old).despawn();
+        }
+        let ent = spawn_tree_tile(&mut commands, &mut meshes, &s.tree_mat, t, m, hi);
+        s.trees.insert(t, (ent, hi));
     }
     let gone: Vec<(i32, i32)> = s.trees.keys().copied().filter(|t| !want.contains(t) && tile_dist(*t, e.pos) > TREE_RANGE + TREE_TILE * 1.5).collect();
     for t in gone {
-        if let Some(ent) = s.trees.remove(&t) {
+        if let Some((ent, _)) = s.trees.remove(&t) {
             commands.entity(ent).despawn();
         }
     }
@@ -539,11 +561,17 @@ pub fn stream(
         if s.tree_pending.len() >= budget / 2 {
             break;
         }
-        if s.trees.contains_key(&t) || s.tree_pending.contains_key(&t) {
+        let d = tile_dist(t, e.pos);
+        // hysteresis so tiles at the boundary don't flip back and forth
+        let hi = match s.trees.get(&t) {
+            Some(&(_, was)) => if was { d < TREE_NEAR + 60.0 } else { d < TREE_NEAR - 60.0 },
+            None => d < TREE_NEAR,
+        };
+        if s.trees.get(&t).is_some_and(|&(_, h)| h == hi) || s.tree_pending.contains_key(&t) {
             continue;
         }
         let h = s.hills.clone();
-        s.tree_pending.insert(t, pool.spawn(async move { tree_tile_mesh(&h, t) }));
+        s.tree_pending.insert(t, (pool.spawn(async move { tree_tile_mesh(&h, t, hi) }), hi));
     }
 }
 
@@ -607,77 +635,115 @@ pub fn tree_color(v: u32) -> Vec3 {
     c * shade
 }
 
-fn tree_tile_mesh(h: &Hills, t: (i32, i32)) -> Option<Mesh> {
+/// Tree tiles nearer than this get the detailed trees (multi-lobed crowns, tiered conifers).
+const TREE_NEAR: f32 = 380.0;
+
+fn tree_tile_mesh(h: &Hills, t: (i32, i32), hi: bool) -> Option<Mesh> {
     let per = (TREE_TILE / TREE_CELL) as i32;
     let origin = Vec2::new(t.0 as f32, t.1 as f32) * TREE_TILE;
-    let mut pos: Vec<[f32; 3]> = Vec::new();
-    let mut nrm: Vec<[f32; 3]> = Vec::new();
-    let mut col: Vec<[f32; 4]> = Vec::new();
-    let mut idx: Vec<u32> = Vec::new();
-    // unit crown: an octahedron subdivided once and puffed out (32 faces)
+    let mut b = Builder::default();
     let (crown_v, crown_f) = unit_crown();
+    let trunk_c = Vec3::new(0.045, 0.035, 0.025);
     for j in 0..per {
         for i in 0..per {
             let (ci, cj) = (t.0 * per + i, t.1 * per + j);
             let Some(ts) = tree_shape(h, ci, cj) else { continue };
-            let TreeShape { pos: p, ground, trunk_top: th, crown: scale, crown_y: lift, color: v, conifer, rot, .. } = ts;
-            let r = ts.crown.x;
-            let _ = r;
             let k = hash(ci, cj, 77);
-            let c = tree_color(v);
-            let base = Vec3::new(p.x - origin.x, ground, p.y - origin.y);
-            let lift = lift - ground;
-            let th = th - ground;
-            let (sn, cs) = rot.sin_cos();
-            let trunk_c = Vec3::new(0.05, 0.04, 0.03);
-            // trunk: a thin 4-sided post
+            let kk = hash(ci, cj, 78);
+            let c = tree_color(ts.color);
+            let base = Vec3::new(ts.pos.x - origin.x, ts.ground, ts.pos.y - origin.y);
+            let th = ts.trunk_top - ts.ground;
+            let (sn, cs) = ts.rot.sin_cos();
+            let spin = |v: Vec3| Vec3::new(v.x * cs - v.z * sn, v.y, v.x * sn + v.z * cs);
+            // trunk: a thin tapering post (hidden inside the crown at the top)
             let tw = ts.trunk_r;
-            let b0 = pos.len() as u32;
-            for (dx, dz) in [(-tw, -tw), (tw, -tw), (tw, tw), (-tw, tw)] {
-                for y in [-0.5, th] {
-                    pos.push((base + Vec3::new(dx, y, dz)).to_array());
-                    nrm.push(Vec3::new(dx, 0.0, dz).normalize().to_array());
-                    col.push([trunk_c.x, trunk_c.y, trunk_c.z, 1.0]);
+            let sides = if hi { 5 } else { 3 };
+            let b0 = b.pos.len() as u32;
+            for s in 0..sides {
+                let a = s as f32 * std::f32::consts::TAU / sides as f32;
+                let d = Vec3::new(a.cos(), 0.0, a.sin());
+                for (y, w) in [(-0.5, tw), (th + ts.crown.y * 0.3, tw * 0.6)] {
+                    b.pos.push((base + d * w + Vec3::Y * y).to_array());
+                    b.nrm.push(d.to_array());
+                    b.col.push([trunk_c.x, trunk_c.y, trunk_c.z, 1.0]);
+                    b.uv.push([0.0, 0.0]);
                 }
             }
-            for s in 0..4u32 {
-                let (a, b) = (b0 + s * 2, b0 + ((s + 1) % 4) * 2);
-                idx.extend_from_slice(&[a, b, a + 1, b, b + 1, a + 1]);
+            for s in 0..sides as u32 {
+                let (a, n) = (b0 + s * 2, b0 + ((s + 1) % sides as u32) * 2);
+                b.idx.extend_from_slice(&[a, a + 1, n, n, a + 1, n + 1]);
             }
-            // crown
-            let b0 = pos.len() as u32;
-            for (vi, uvec) in crown_v.iter().enumerate() {
-                let mut q = *uvec;
-                if conifer {
-                    // a cone-ish spire: pinch the top, widen the bottom
-                    let y = q.y;
-                    let wgt = (1.0 - (y + 1.0) * 0.5).max(0.0) * 1.15 + 0.05;
-                    q = Vec3::new(q.x * wgt, y, q.z * wgt);
+            let centre = base + Vec3::Y * (ts.crown_y - ts.ground);
+            if ts.conifer {
+                // tiers of drooping cones, narrowing to the top
+                let tiers = if hi { 4 } else { 2 };
+                let segs = if hi { 9 } else { 6 };
+                let bottom = centre.y - ts.crown.y;
+                let height = ts.crown.y * 2.0;
+                for tier in 0..tiers {
+                    let f0 = tier as f32 / tiers as f32;
+                    let y0 = bottom + height * f0 * 0.85;
+                    let y1 = bottom + height * ((tier as f32 + 1.0) / tiers as f32 * 0.85 + 0.15);
+                    let rad = ts.crown.x * (1.0 - f0 * 0.75);
+                    let shade = 0.6 + 0.4 * f0;
+                    let col = c * Vec3::new(0.8, 0.95, 0.9) * shade;
+                    let tip = Vec3::new(base.x, y1, base.z);
+                    let ring0 = b.pos.len() as u32;
+                    for s in 0..segs {
+                        let a = (s as f32 + tier as f32 * 0.5) * std::f32::consts::TAU / segs as f32;
+                        let jr = 1.0 + 0.15 * (((k >> ((s * 3 + tier) % 28)) & 7) as f32 / 7.0 - 0.5);
+                        let d = Vec3::new(a.cos(), 0.0, a.sin());
+                        b.pos.push((Vec3::new(base.x, y0 - rad * 0.15, base.z) + d * rad * jr).to_array());
+                        b.nrm.push((d + Vec3::Y * 0.7).normalize().to_array());
+                        b.col.push([col.x * 0.75, col.y * 0.75, col.z * 0.75, 1.0]);
+                        b.uv.push([0.0, 0.0]);
+                    }
+                    let apex = b.pos.len() as u32;
+                    b.pos.push(tip.to_array());
+                    b.nrm.push([0.0, 1.0, 0.0]);
+                    b.col.push([col.x * 1.1, col.y * 1.1, col.z * 1.1, 1.0]);
+                    b.uv.push([0.0, 0.0]);
+                    for s in 0..segs as u32 {
+                        b.idx.extend_from_slice(&[ring0 + s, apex, ring0 + (s + 1) % segs as u32]);
+                    }
                 }
-                let jit = 1.0 + 0.16 * (((k >> (vi % 24)) & 3) as f32 / 3.0 - 0.5);
-                let local = Vec3::new(q.x * cs - q.z * sn, q.y, q.x * sn + q.z * cs) * scale * jit;
-                pos.push((base + Vec3::Y * lift + local).to_array());
-                // soft normals: mostly outwards from the crown centre, biased up
-                let n = (uvec.normalize() + Vec3::Y * 0.6).normalize();
-                nrm.push(n.to_array());
-                let shade = 0.75 + 0.35 * (uvec.y * 0.5 + 0.5);
-                col.push([c.x * shade, c.y * shade, c.z * shade, 1.0]);
+                continue;
             }
-            for f in &crown_f {
-                idx.extend_from_slice(&[b0 + f[0], b0 + f[1], b0 + f[2]]);
+            // broadleaf: a few lumpy lobes around the crown (one when far)
+            let lobes: &[(Vec3, f32)] = if hi {
+                &[(Vec3::new(0.0, 0.22, 0.0), 0.78), (Vec3::new(0.38, -0.12, 0.2), 0.64), (Vec3::new(-0.34, -0.1, -0.22), 0.66)]
+            } else {
+                &[(Vec3::ZERO, 1.0)]
+            };
+            for (li, &(off, rad)) in lobes.iter().enumerate() {
+                let lk = hash(ci * 7 + li as i32, cj, 79);
+                let lc = c * (0.88 + 0.24 * (lk & 0xff) as f32 / 255.0);
+                let jitter = Vec3::new(((lk >> 8) & 0xff) as f32 / 255.0 - 0.5, 0.0, ((lk >> 16) & 0xff) as f32 / 255.0 - 0.5) * 0.25;
+                let lc_pos = centre + spin((off + jitter) * ts.crown);
+                let scale = ts.crown * rad;
+                let b0 = b.pos.len() as u32;
+                for (vi, u) in crown_v.iter().enumerate() {
+                    let bump = 1.0 + 0.22 * ((((kk ^ lk) >> (vi % 26)) & 7) as f32 / 7.0 - 0.5);
+                    let world = lc_pos + spin(*u * scale * bump);
+                    b.pos.push((world).to_array());
+                    // shade as one rounded crown: normals from the crown centre, a little from the lobe
+                    let whole = (world - centre) / ts.crown;
+                    let n = (whole.normalize_or(Vec3::Y) * 0.65 + *u * 0.35 + Vec3::Y * 0.35).normalize();
+                    b.nrm.push(n.to_array());
+                    // darker underneath and inside (leaf self-shadowing), lighter tops
+                    let up = whole.y.clamp(-1.0, 1.0) * 0.5 + 0.5;
+                    let out = whole.length().min(1.0);
+                    let shade = 0.45 + 0.45 * up + 0.2 * out;
+                    b.col.push([lc.x * shade, lc.y * shade, lc.z * shade, 1.0]);
+                    b.uv.push([0.0, 0.0]);
+                }
+                for f in &crown_f {
+                    b.idx.extend_from_slice(&[b0 + f[0], b0 + f[1], b0 + f[2]]);
+                }
             }
         }
     }
-    if idx.is_empty() {
-        return None;
-    }
-    Some(
-        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, col)
-            .with_inserted_indices(Indices::U32(idx)),
-    )
+    b.mesh()
 }
 
 /// A tree's solid shape (world space): the same numbers draw it and collide with it.
@@ -767,11 +833,15 @@ fn unit_crown() -> (Vec<Vec3>, Vec<[u32; 3]>) {
     (v, out)
 }
 
-fn spawn_tree_tile(commands: &mut Commands, meshes: &mut Assets<Mesh>, mat: &Handle<StandardMaterial>, t: (i32, i32), m: Option<Mesh>) -> Entity {
+fn spawn_tree_tile(commands: &mut Commands, meshes: &mut Assets<Mesh>, mat: &Handle<StandardMaterial>, t: (i32, i32), m: Option<Mesh>, hi: bool) -> Entity {
     let origin = Vec2::new(t.0 as f32, t.1 as f32) * TREE_TILE;
     let mut e = commands.spawn((HillsEntity, crate::world::MapEntity, Transform::from_xyz(origin.x, 0.0, origin.y), Visibility::default()));
     if let Some(m) = m {
         e.insert((Mesh3d(meshes.add(m)), MeshMaterial3d(mat.clone())));
+    }
+    if !hi {
+        // far trees: their shadows would be a few texels of the last cascade anyway
+        e.insert(NotShadowCaster);
     }
     e.id()
 }
@@ -987,7 +1057,7 @@ fn spawn_static(
             b.uv.push([u1, v]);
             if i > 0 {
                 let k = (i as u32 - 1) * 2;
-                b.idx.extend_from_slice(&[k, k + 2, k + 1, k + 1, k + 2, k + 3]);
+                b.idx.extend_from_slice(&[k, k + 1, k + 2, k + 1, k + 3, k + 2]);
             }
             // bridge deck sides and pillars where the road is well above the natural ground
             let p = pts[i];
@@ -1055,7 +1125,7 @@ fn spawn_static(
             b.uv.extend_from_slice(&[[0.0, 0.0]; 2]);
             if i > 0 {
                 let k = (i as u32 - 1) * 2;
-                b.idx.extend_from_slice(&[k, k + 2, k + 1, k + 1, k + 2, k + 3]);
+                b.idx.extend_from_slice(&[k, k + 1, k + 2, k + 1, k + 3, k + 2]);
             }
         }
         if let Some(m) = b.mesh() {

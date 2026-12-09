@@ -98,11 +98,13 @@ pub struct AtmosphereDef {
     pub haze: f32,
     /// With haze: how far you can see (m) before things fade into it.
     pub visibility: f32,
+    /// Sky (ambient) light multiplier: >1 stands in for light bounced off the ground and haze.
+    pub sky_light: f32,
 }
 
 impl Default for AtmosphereDef {
     fn default() -> Self {
-        Self { exposure: 13.5, shadow_distance: 350.0, first_cascade: 4.0, haze: 1.0, visibility: 30_000.0 }
+        Self { exposure: 13.5, shadow_distance: 350.0, first_cascade: 4.0, haze: 1.0, visibility: 30_000.0, sky_light: 1.0 }
     }
 }
 
@@ -779,7 +781,7 @@ fn apply_sky_to_cameras(
             if !has {
                 commands.entity(e).insert((
                     bevy::pbr::AtmosphereSettings::default(),
-                    AtmosphereEnvironmentMapLight::default(),
+                    AtmosphereEnvironmentMapLight { intensity: a.sky_light, ..default() },
                     bevy::camera::Exposure { ev100: a.exposure },
                     bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
                 ));

@@ -1,5 +1,6 @@
-// Analog FPV video: fisheye lens remap, chroma bleed, grain, scanlines, and signal-dependent
-// breakup (line jitter, tearing bands, colour loss, snow, dropped frames).
+// FPV video: fisheye lens remap, then either analog (chroma bleed, grain, scanlines, and
+// signal-dependent breakup: line jitter, tearing bands, colour loss, snow, dropped frames) or
+// digital (clean HD; a weak link lowers the bitrate: softer picture, then macroblocks).
 
 struct UiVertexOutput {
     @location(0) uv: vec2<f32>,
@@ -13,7 +14,8 @@ struct UiVertexOutput {
 struct Params {
     // x = time (s), y = signal quality 0..1, z = base grain, w = tan(corner angle) (0 = no fisheye)
     a: vec4<f32>,
-    // x = corner angle (rad), y = battery sag 0..1, z = analog effects on (1) / off (0), w = unused
+    // x = corner angle (rad), y = battery sag 0..1, z = mode (0 clean, 1 analog, 2 digital),
+    // w = picture aspect ratio
     b: vec4<f32>,
 };
 
@@ -34,7 +36,8 @@ fn lens(uv: vec2<f32>) -> vec2<f32> {
     if (p.a.w <= 0.0) {
         return uv;
     }
-    let aspect = vec2<f32>(0.8, 0.6); // 4:3, normalised so the corner has radius 1
+    let diag = sqrt(1.0 + p.b.w * p.b.w);
+    let aspect = vec2<f32>(p.b.w / diag, 1.0 / diag); // normalised so the corner has radius 1
     let q = (uv * 2.0 - 1.0) * aspect;
     let r = length(q);
     if (r < 1e-5) {
@@ -54,8 +57,11 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     let time = p.a.x;
     let quality = clamp(p.a.y, 0.0, 1.0);
     let bad = 1.0 - quality;
-    let analog = p.b.z;
+    let analog = select(0.0, 1.0, p.b.z > 0.5 && p.b.z < 1.5);
     let frame = floor(time * 50.0); // PAL field rate
+    if (p.b.z > 1.5) {
+        return digital(in.uv, quality, time);
+    }
 
     var uv = in.uv;
     if (analog > 0.5) {
@@ -110,5 +116,118 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     let vignette = 1.0 - 0.35 * dot(d, d) * 2.0;
     col *= scan * vignette;
 
+    return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+
+// Digital lens: between rectilinear and fisheye, r ~ a*angle + (1-a)*tan(angle). Must match
+// DIGITAL_LENS_MIX in video.rs. Returns the matching point in the rectilinear render.
+const DIGITAL_LENS_MIX: f32 = 0.5;
+
+fn lens_digital(uv: vec2<f32>, radial_scale: f32) -> vec2<f32> {
+    let corner = p.b.x;
+    if (corner <= 0.0) {
+        return (uv - 0.5) * radial_scale + 0.5;
+    }
+    let diag = sqrt(1.0 + p.b.w * p.b.w);
+    let aspect = vec2<f32>(p.b.w / diag, 1.0 / diag);
+    let q = (uv * 2.0 - 1.0) * aspect;
+    let r = length(q) * radial_scale;
+    if (r < 1e-5) {
+        return uv;
+    }
+    let a = DIGITAL_LENS_MIX;
+    let gc = a * corner + (1.0 - a) * tan(corner);
+    let goal = r * gc;
+    var th = r * corner;
+    for (var i = 0; i < 5; i++) {
+        let c = cos(th);
+        let f = a * th + (1.0 - a) * tan(th) - goal;
+        th = clamp(th - f / (a + (1.0 - a) / (c * c)), 0.0, 1.55);
+    }
+    let t = tan(th) / tan(corner);
+    return (normalize(q) * t / aspect) * 0.5 + 0.5;
+}
+
+// Sample the render where the lens squeezes it: spread a few taps over the pixel's footprint so
+// the edges don't shimmer (the render has no mipmaps).
+fn sample_footprint(uv: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
+    let dx = dpdx(uv) * dims;
+    let dy = dpdy(uv) * dims;
+    let fp = max(length(dx), length(dy));
+    let c = textureSampleLevel(video, video_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    if (fp < 1.3) {
+        return c;
+    }
+    let ox = dpdx(uv) * 0.3;
+    let oy = dpdy(uv) * 0.3;
+    var acc = c;
+    acc += textureSampleLevel(video, video_sampler, clamp(uv + ox + oy, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    acc += textureSampleLevel(video, video_sampler, clamp(uv - ox + oy, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    acc += textureSampleLevel(video, video_sampler, clamp(uv + ox - oy, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    acc += textureSampleLevel(video, video_sampler, clamp(uv - ox - oy, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    return acc / 5.0;
+}
+
+// Digital HD link (DJI O4-like): a clean, sharp 1080p picture with a wide lens (slight colour
+// fringing and vignetting towards the corners). As the link weakens the encoder drops bitrate
+// (softer picture), then 16x16 macroblocks smear or go flat. The OSD is drawn on top by the
+// goggles, so it stays sharp. Stutter/freezes are done on the CPU (the camera stops rendering).
+fn digital(uv0: vec2<f32>, quality: f32, time: f32) -> vec4<f32> {
+    let dims = vec2<f32>(textureDimensions(video));
+    let luv = lens_digital(uv0, 1.0);
+    let inside = all(luv >= vec2<f32>(0.0)) && all(luv <= vec2<f32>(1.0));
+    let suv = clamp(luv, vec2<f32>(0.0), vec2<f32>(1.0));
+    var col = sample_footprint(suv, dims);
+
+    // Lateral chromatic aberration: red lands a hair further out than blue, towards the corners.
+    let rc = length((uv0 - 0.5) * vec2<f32>(p.b.w, 1.0)) / length(vec2<f32>(p.b.w, 1.0) * 0.5);
+    let ca = 0.0035 * rc * rc;
+    if (ca > 0.0004) {
+        let r_uv = lens_digital(uv0, 1.0 + ca);
+        let b_uv = lens_digital(uv0, 1.0 - ca);
+        col.r = textureSampleLevel(video, video_sampler, clamp(r_uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).r * 0.6 + col.r * 0.4;
+        col.b = textureSampleLevel(video, video_sampler, clamp(b_uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).b * 0.6 + col.b * 0.4;
+    }
+
+    // Low bitrate: lose fine detail.
+    let soft = smoothstep(0.7, 0.2, quality);
+    if (soft > 0.0) {
+        let r = soft * 2.5 / dims * (dims.y / 1080.0);
+        var acc = col;
+        acc += textureSampleLevel(video, video_sampler, suv + vec2<f32>(r.x, 0.0), 0.0).rgb;
+        acc += textureSampleLevel(video, video_sampler, suv - vec2<f32>(r.x, 0.0), 0.0).rgb;
+        acc += textureSampleLevel(video, video_sampler, suv + vec2<f32>(0.0, r.y), 0.0).rgb;
+        acc += textureSampleLevel(video, video_sampler, suv - vec2<f32>(0.0, r.y), 0.0).rgb;
+        col = acc / 5.0;
+    }
+
+    // Macroblocks: corrupted blocks show a stale/shifted patch or go flat, with chroma errors.
+    let corrupt = smoothstep(0.45, 0.05, quality);
+    if (corrupt > 0.0) {
+        let bsize = 16.0 / vec2<f32>(1920.0, 1080.0);
+        let block = floor(suv / bsize);
+        let tick = floor(time * 12.0);
+        let h = hash21(block + vec2<f32>(tick * 1.7, tick * 3.1));
+        // corruption spreads along rows like a real decoder error
+        let row = hash21(vec2<f32>(block.y, tick));
+        if (h < corrupt * 0.55 || (row < corrupt * 0.25 && block.x > row * 120.0)) {
+            let shift = (vec2<f32>(hash21(block + 3.0), hash21(block + 7.0)) - 0.5) * bsize * 3.0;
+            let sub = (floor(suv / (bsize * 0.25)) + 0.5) * bsize * 0.25; // 4x4 detail only
+            var b = textureSampleLevel(video, video_sampler, clamp(sub + shift, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+            if (hash21(block + tick) < 0.3) {
+                b = textureSampleLevel(video, video_sampler, (block + 0.5) * bsize, 0.0).rgb; // flat
+            }
+            let tint = vec3<f32>(0.94, 1.05, 0.95) + (hash21(block * 1.3) - 0.5) * vec3<f32>(0.14, -0.08, 0.14);
+            col = b * mix(vec3<f32>(1.0), tint, corrupt * 0.7);
+        }
+    }
+    // Lens vignetting, and a little dither so sky gradients don't band.
+    col *= 1.0 - 0.22 * pow(rc, 2.6);
+    col += (hash21(uv0 * dims + fract(time) * 91.0) - 0.5) / 255.0;
+    if (!inside) {
+        col = vec3<f32>(0.0);
+    }
+    let o = textureSampleLevel(osd_tex, osd_sampler, uv0, 0.0);
+    col = mix(col, o.rgb, o.a);
     return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }

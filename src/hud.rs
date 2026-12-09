@@ -1,10 +1,9 @@
 //! FPV camera, analog-style OSD, video noise overlay and the radio calibration screen.
 
 use crate::config::Config;
-use crate::input::{axis_name, Sticks};
+use crate::input::Sticks;
 use crate::quad::QuadState;
 use bevy::camera::PerspectiveProjection;
-use bevy::input::gamepad::GamepadInput;
 use bevy::prelude::*;
 
 #[derive(Component)]
@@ -83,7 +82,10 @@ fn update_camera(
     if let Projection::Perspective(p) = proj.as_mut() {
         if (p.fov - lens.render_vfov).abs() > 1e-4 {
             p.fov = lens.render_vfov;
-            p.aspect_ratio = 4.0 / 3.0;
+        }
+        let aspect = cfg.video.aspect();
+        if (p.aspect_ratio - aspect).abs() > 1e-4 {
+            p.aspect_ratio = aspect;
         }
     }
     if view.line_of_sight {
@@ -102,7 +104,7 @@ fn update_calibration(
     view: Res<View>,
     cfg: Res<Config>,
     sticks: Res<Sticks>,
-    pads: Query<(Option<&Name>, &Gamepad)>,
+    pads: Res<crate::radio::Pads>,
     mut text: Query<(&mut Text, &mut Visibility), With<CalibrationText>>,
 ) {
     let Ok((mut text, mut vis)) = text.single_mut() else { return };
@@ -111,25 +113,16 @@ fn update_calibration(
         return;
     }
     let mut s = String::from("RADIO SETUP (F1 to close)\n\n");
-    if pads.is_empty() {
+    if pads.0.is_empty() {
         s += "No gamepad/radio detected.\nPlug the radio in via USB and pick \"USB Joystick (HID)\".\n";
     }
-    for (name, pad) in &pads {
-        s += &format!("{}\n", name.map_or("gamepad", |n| n.as_str()));
-        let mut axes: Vec<_> = pad
-            .analog()
-            .all_axes_and_values()
-            .filter_map(|(i, v)| match i {
-                GamepadInput::Axis(a) => Some((axis_name(a), v)),
-                _ => None,
-            })
-            .collect();
-        axes.sort_by(|a, b| a.0.cmp(&b.0));
-        for (n, v) in axes {
+    for pad in &pads.0 {
+        s += &format!("{}\n", pad.name);
+        for (n, &v) in &pad.axes {
             let bar_len = ((v + 1.0) * 10.0).round().clamp(0.0, 20.0) as usize;
             s += &format!("  {n:<12} {v:+.3}  [{:<20}]\n", "#".repeat(bar_len));
         }
-        let pressed: Vec<String> = pad.get_pressed().map(|b| format!("{b:?}")).collect();
+        let pressed: Vec<String> = pad.pressed.iter().cloned().collect();
         s += &format!("  buttons: {}\n\n", if pressed.is_empty() { "-".into() } else { pressed.join(" ") });
     }
     s += &format!(

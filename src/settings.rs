@@ -3,7 +3,7 @@
 
 use crate::config::{Config, CONFIG_PATH};
 use crate::video::VideoTarget;
-use crate::world::{spawn_map, load_map, MapEntity};
+use crate::world::{load_map, parse_map_file, spawn_map, MapEntity};
 use bevy::prelude::*;
 use bevy::render::render_resource::Extent3d;
 use bevy::window::{PresentMode, PrimaryWindow};
@@ -16,6 +16,9 @@ pub struct MenuOpen(pub bool);
 #[derive(Resource)]
 struct Watch {
     mtime: Option<SystemTime>,
+    /// The map file being flown and its modification time (maps hot-reload too).
+    map: (String, Option<SystemTime>),
+    map_changed: bool,
     timer: Timer,
 }
 
@@ -73,8 +76,11 @@ fn items() -> Vec<Item> {
         Item { label: "Throttle limit", get: |c| format!("{:.0}%", c.rates.throttle_limit * 100.0), adjust: |c, d| step(&mut c.rates.throttle_limit, d, 0.05, 0.3, 1.0) },
         Item { label: "Camera uptilt", get: |c| format!("{:.0} deg", c.camera.uptilt), adjust: |c, d| step(&mut c.camera.uptilt, d, 1.0, -10.0, 60.0) },
         Item { label: "Field of view", get: |c| format!("{:.0} deg", c.camera.fov), adjust: |c, d| step(&mut c.camera.fov, d, 5.0, 60.0, 160.0) },
+        Item { label: "Video system", get: |c| c.video.system.to_uppercase(), adjust: |c, d| c.video.system = cycle(&c.video.system, &["analog".to_string(), "digital".into()], d) },
         Item { label: "Fisheye lens", get: |c| if c.video.fisheye { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.video.fisheye = !c.video.fisheye },
         Item { label: "Analog video effects", get: |c| if c.video.analog { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.video.analog = !c.video.analog },
+        Item { label: "Digital render scale", get: |c| format!("{:.2}x", c.video.digital_scale), adjust: |c, d| step(&mut c.video.digital_scale, d, 0.1, 0.5, 2.0) },
+        Item { label: "Digital motion blur", get: |c| if c.video.motion_blur { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.video.motion_blur = !c.video.motion_blur },
         Item { label: "Grain", get: |c| format!("{:.2}", c.video.grain), adjust: |c, d| step(&mut c.video.grain, d, 0.01, 0.0, 0.3) },
         Item {
             label: "Render resolution",
@@ -107,7 +113,7 @@ impl Plugin for SettingsPlugin {
         let mtime = std::fs::metadata(CONFIG_PATH).and_then(|m| m.modified()).ok();
         app.init_resource::<MenuOpen>()
             .init_resource::<Menu>()
-            .insert_resource(Watch { mtime, timer: Timer::from_seconds(0.5, TimerMode::Repeating) })
+            .insert_resource(Watch { mtime, map: Default::default(), map_changed: false, timer: Timer::from_seconds(0.5, TimerMode::Repeating) })
             .add_systems(Startup, spawn_menu)
             .add_systems(Update, (menu_input, watch_file, apply_changes).chain());
     }
@@ -190,6 +196,13 @@ fn watch_file(time: Res<Time<Real>>, mut watch: ResMut<Watch>, mut cfg: ResMut<C
     if !watch.timer.tick(time.delta()).just_finished() {
         return;
     }
+    // The map file: flag a reload when it's edited (not when switching maps - that's a config change).
+    let map_mtime = (!cfg.map.is_empty()).then(|| std::fs::metadata(&cfg.map).and_then(|m| m.modified()).ok()).flatten();
+    if watch.map.0 == cfg.map && watch.map.1.is_some() && map_mtime.is_some() && map_mtime != watch.map.1 {
+        watch.map_changed = true;
+    }
+    watch.map = (cfg.map.clone(), map_mtime);
+
     let mtime = std::fs::metadata(CONFIG_PATH).and_then(|m| m.modified()).ok();
     if mtime == watch.mtime {
         return;
@@ -214,10 +227,23 @@ fn apply_changes(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut ambient: ResMut<GlobalAmbientLight>,
     target: Res<VideoTarget>,
     mut window: Query<&mut Window, With<PrimaryWindow>>,
+    mut watch: ResMut<Watch>,
 ) {
+    // The map file was edited: rebuild it (keep the current map if the edit has an error).
+    if std::mem::take(&mut watch.map_changed) {
+        match parse_map_file(&cfg.map) {
+            Ok(map) => {
+                for e in &map_entities {
+                    commands.entity(e).despawn();
+                }
+                spawn_map(&map, &mut commands, &mut meshes, &mut mats, &mut images);
+                info!("reloaded map {}", cfg.map);
+            }
+            Err(e) => warn!("map {} has an error, keeping the current one: {e}", cfg.map),
+        }
+    }
     let Some(prev) = last.as_ref() else {
         *last = Some(cfg.clone());
         return;
@@ -230,12 +256,12 @@ fn apply_changes(
             commands.entity(e).despawn();
         }
         let map = load_map(&cfg.map);
-        ambient.brightness = map.ambient;
         spawn_map(&map, &mut commands, &mut meshes, &mut mats, &mut images);
     }
-    if (prev.video.width, prev.video.height) != (cfg.video.width, cfg.video.height) {
+    if prev.video.target_size() != cfg.video.target_size() && !cfg.video.digital() {
         if let Some(mut img) = images.get_mut(&target.0) {
-            img.resize(Extent3d { width: cfg.video.width.clamp(160, 3840), height: cfg.video.height.clamp(120, 2160), depth_or_array_layers: 1 });
+            let (width, height) = cfg.video.target_size();
+            img.resize(Extent3d { width, height, depth_or_array_layers: 1 });
         }
     }
     if prev.video.present_mode != cfg.video.present_mode {

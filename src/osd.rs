@@ -1,25 +1,51 @@
 //! Betaflight OSD, rendered the way a MAX7456 does it: a 30x16 grid of 12x18-pixel glyphs from the
 //! real Betaflight font, drawn into a 360x288 overlay that the analog video shader composites
 //! *before* noise and breakup (so the OSD tears with the picture, like real analog).
+//! Digital systems use Betaflight's HD canvas instead: 53x20 characters over a 16:9 picture.
 
 use crate::config::{Config, OsdConfig, OsdPos};
 use crate::input::{InputSource, Sticks};
 use crate::quad::{attitude, QuadState, RaceState};
-use crate::world::{segment_hits_box, Colliders, Course, MapInfo};
+use crate::world::{Colliders, Course, MapInfo};
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
+/// SD (analog PAL) canvas; element positions in the config are on this grid.
 pub const COLS: usize = 30;
 pub const ROWS: usize = 16;
+/// HD canvas (DJI O3/O4, Walksnail, HDZero).
+const HD_COLS: usize = 53;
+const HD_ROWS: usize = 20;
 const GW: usize = 12;
 const GH: usize = 18;
-pub const OSD_W: u32 = (COLS * GW) as u32;
-pub const OSD_H: u32 = (ROWS * GH) as u32;
-/// Screen centre used by crosshairs / horizon / sidebars (BF: column 14, row 7 on PAL).
-const CX: i32 = 14;
-const CY: i32 = 7;
+
+/// The character grid in use: SD for analog, HD for digital.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Layout {
+    cols: usize,
+    rows: usize,
+}
+
+impl Layout {
+    fn for_config(cfg: &Config) -> Self {
+        if cfg.video.digital() { Self { cols: HD_COLS, rows: HD_ROWS } } else { Self { cols: COLS, rows: ROWS } }
+    }
+    /// Screen centre used by crosshairs / horizon / sidebars (BF: column 14, row 7 on PAL).
+    fn center(&self) -> (i32, i32) {
+        (self.cols as i32 / 2 - 1, self.rows as i32 / 2 - 1)
+    }
+    /// Move an SD position onto this grid (spread out proportionally).
+    fn map(&self, (x, y): (i32, i32)) -> (i32, i32) {
+        let fx = x as f32 * (self.cols - 1) as f32 / (COLS - 1) as f32;
+        let fy = y as f32 * (self.rows - 1) as f32 / (ROWS - 1) as f32;
+        (fx.round() as i32, fy.round() as i32)
+    }
+    fn pixels(&self) -> (u32, u32) {
+        ((self.cols * GW) as u32, (self.rows * GH) as u32)
+    }
+}
 
 const FONT_MCM: &str = include_str!("../assets/betaflight.mcm");
 
@@ -83,6 +109,7 @@ struct OsdState {
     show_stats: bool,
     stats: FlightStats,
     last_grid: Vec<u8>,
+    layout: Option<Layout>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -113,7 +140,7 @@ pub struct OsdPlugin;
 impl Plugin for OsdPlugin {
     fn build(&self, app: &mut App) {
         let mut img = Image::new_fill(
-            Extent3d { width: OSD_W, height: OSD_H, depth_or_array_layers: 1 },
+            Extent3d { width: (COLS * GW) as u32, height: (ROWS * GH) as u32, depth_or_array_layers: 1 },
             TextureDimension::D2,
             &[0, 0, 0, 0],
             TextureFormat::Rgba8UnormSrgb,
@@ -129,12 +156,13 @@ impl Plugin for OsdPlugin {
     }
 }
 
-/// Canvas = the 4:3 analog frame fitted inside the window. Returns (origin, cell size).
-pub fn canvas(window: &Window) -> (Vec2, Vec2) {
+/// Canvas = the video frame (4:3 analog or 16:9 digital) fitted inside the window.
+/// Returns (origin, size).
+pub fn canvas(window: &Window, aspect: f32) -> (Vec2, Vec2) {
     let (w, h) = (window.width(), window.height());
-    let (cw, ch) = if w / h > 4.0 / 3.0 { (h * 4.0 / 3.0, h) } else { (w, w * 3.0 / 4.0) };
+    let (cw, ch) = if w / h > aspect { (h * aspect, h) } else { (w, w / aspect) };
     let origin = Vec2::new((w - cw) * 0.5, (h - ch) * 0.5);
-    (origin, Vec2::new(cw / COLS as f32, ch / ROWS as f32))
+    (origin, Vec2::new(cw, ch))
 }
 
 fn pos_of(cfg: &OsdConfig, name: &str) -> Option<(i32, i32)> {
@@ -149,14 +177,22 @@ fn update_link(cfg: Res<Config>, q: Res<QuadState>, colliders: Res<Colliders>, m
     let walls = colliders
         .0
         .iter()
-        .filter(|b| (b.max - b.min).max_element() > 1.0)
-        .filter(|b| segment_hits_box(pilot, q.pos, b.min, b.max))
-        .count() as f32;
+        .filter(|b| b.size() > 1.0)
+        .filter(|b| b.segment_hits(pilot, q.pos))
+        .count() as f32
+        // a hill or dune between you and the quad blocks like a few walls
+        + colliders.1.as_ref().map_or(0.0, |t| if t.segment_hits(pilot, q.pos) { 3.0 } else { 0.0 });
     link.rssi_dbm = -38.0 - 20.0 * d.log10() - 9.0 * walls;
     // Video: VTX power - free-space loss at 5.8 GHz (47.7 dB @ 1 m) - walls. Analog stays clean
     // down to about -75 dBm and is mostly snow by -92 dBm.
     link.video_dbm = cfg.video.vtx_power_dbm - 47.7 - 20.0 * d.log10() - cfg.video.wall_loss_db * walls;
-    link.video_quality = ((link.video_dbm + 92.0) / 17.0).clamp(0.0, 1.0);
+    link.video_quality = if cfg.video.digital() {
+        // Digital: perfect picture down to about -84 dBm, then a short cliff (bitrate drops,
+        // blocks, stutter) until it's lost around -97 dBm.
+        ((link.video_dbm + 97.0) / 13.0).clamp(0.0, 1.0)
+    } else {
+        ((link.video_dbm + 92.0) / 17.0).clamp(0.0, 1.0)
+    };
     let margin = link.rssi_dbm - (-95.0); // dB above receiver sensitivity
     link.lq = (100.0 - (10.0 - margin).max(0.0) * 8.0).clamp(0.0, 100.0) as u32;
 }
@@ -195,12 +231,13 @@ fn track_flight(time: Res<Time>, cfg: Res<Config>, q: Res<QuadState>, sticks: Re
 }
 
 /// The character grid being composed this frame.
-struct Grid([u8; COLS * ROWS]);
+struct Grid(Vec<u8>, Layout);
 
 impl Grid {
     fn put(&mut self, x: i32, y: i32, c: u8) {
-        if (0..COLS as i32).contains(&x) && (0..ROWS as i32).contains(&y) {
-            self.0[y as usize * COLS + x as usize] = c;
+        let Layout { cols, rows } = self.1;
+        if (0..cols as i32).contains(&x) && (0..rows as i32).contains(&y) {
+            self.0[y as usize * cols + x as usize] = c;
         }
     }
     fn text(&mut self, x: i32, y: i32, s: &[u8]) {
@@ -209,7 +246,7 @@ impl Grid {
         }
     }
     fn centered(&mut self, y: i32, s: &[u8]) {
-        self.text((COLS as i32 - s.len() as i32) / 2, y, s);
+        self.text((self.1.cols as i32 - s.len() as i32) / 2, y, s);
     }
 }
 
@@ -242,7 +279,9 @@ fn draw_osd(
     let now = time.elapsed_secs();
     let blink = (now * 2.5) as u32 % 2 == 0;
     let osd = &cfg.osd;
-    let mut g = Grid([b' '; COLS * ROWS]);
+    let layout = Layout::for_config(&cfg);
+    let (cx, cy) = layout.center();
+    let mut g = Grid(vec![b' '; layout.cols * layout.rows], layout);
     let fmt_lap = |v: Option<f32>| v.map_or("--.--".to_string(), |s| format!("{s:.2}"));
 
     if st.show_stats {
@@ -259,10 +298,11 @@ fn draw_osd(
             format!("BEST LAP     : {}", fmt_lap(race.best_lap)),
         ];
         for (i, l) in lines.iter().enumerate() {
-            g.text(5, 3 + i as i32, l.as_bytes());
+            let (x, y) = layout.map((5, 3));
+            g.text(x, y + i as i32, l.as_bytes());
         }
     } else {
-        let el = |name: &str| pos_of(osd, name);
+        let el = |name: &str| pos_of(osd, name).map(|p| layout.map(p));
         if let Some((x, y)) = el("craft_name") {
             g.text(x, y, osd.craft_name.as_bytes());
         }
@@ -327,17 +367,17 @@ fn draw_osd(
 
         // Crosshairs, horizon sidebars and artificial horizon, using Betaflight's own glyph logic.
         if osd.crosshairs {
-            g.put(CX - 1, CY, sym::AH_CENTER_LINE);
-            g.put(CX, CY, sym::AH_CENTER);
-            g.put(CX + 1, CY, sym::AH_CENTER_LINE_RIGHT);
+            g.put(cx - 1, cy, sym::AH_CENTER_LINE);
+            g.put(cx, cy, sym::AH_CENTER);
+            g.put(cx + 1, cy, sym::AH_CENTER_LINE_RIGHT);
         }
         if osd.horizon_sidebars {
             for y in -3..=3 {
-                g.put(CX - 7, CY + y, sym::AH_DECORATION);
-                g.put(CX + 7, CY + y, sym::AH_DECORATION);
+                g.put(cx - 7, cy + y, sym::AH_DECORATION);
+                g.put(cx + 7, cy + y, sym::AH_DECORATION);
             }
-            g.put(CX - 6, CY, sym::AH_LEFT);
-            g.put(CX + 6, CY, sym::AH_RIGHT);
+            g.put(cx - 6, cy, sym::AH_LEFT);
+            g.put(cx + 6, cy, sym::AH_RIGHT);
         }
         if osd.artificial_horizon {
             // osdElementArtificialHorizon(): decidegrees, 9 sub-rows per character cell.
@@ -350,7 +390,7 @@ fn draw_osd(
             for x in -4..=4 {
                 let y = (-roll * x) / 64 - pitch;
                 if (0..=81).contains(&y) {
-                    g.put(CX + x, CY - 4 + y / 9, sym::AH_BAR9_0 + (y % 9) as u8);
+                    g.put(cx + x, cy - 4 + y / 9, sym::AH_BAR9_0 + (y % 9) as u8);
                 }
             }
         }
@@ -385,17 +425,22 @@ fn draw_osd(
     }
 
     // Only re-rasterise when a character changed.
-    if st.last_grid.as_slice() == g.0.as_slice() {
+    if st.layout == Some(layout) && st.last_grid.as_slice() == g.0.as_slice() {
         return;
     }
-    st.last_grid = g.0.to_vec();
     let Some(mut img) = images.get_mut(&image.0) else { return };
+    let (w, h) = layout.pixels();
+    if st.layout != Some(layout) {
+        img.resize(Extent3d { width: w, height: h, depth_or_array_layers: 1 });
+        st.layout = Some(layout);
+    }
+    st.last_grid = g.0.clone();
     let Some(data) = img.data.as_mut() else { return };
-    for row in 0..ROWS {
-        for col in 0..COLS {
-            let glyph = &font.0[g.0[row * COLS + col] as usize];
+    for row in 0..layout.rows {
+        for col in 0..layout.cols {
+            let glyph = &font.0[g.0[row * layout.cols + col] as usize];
             for py in 0..GH {
-                let dst = ((row * GH + py) * OSD_W as usize + col * GW) * 4;
+                let dst = ((row * GH + py) * w as usize + col * GW) * 4;
                 for px in 0..GW {
                     let rgba: [u8; 4] = match glyph[py * GW + px] {
                         0 => [0, 0, 0, 255],

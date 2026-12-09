@@ -1,13 +1,16 @@
 # propwash
 
 A tiny-whoop FPV simulator written in Rust + Bevy 0.20. Out of the box it's tuned to fly like a
-Meteor75 Pro on a 1S pack, and it renders like analog goggles: the real Betaflight OSD font,
-fisheye lens, grain, and video breakup behind walls.
+Meteor75 Pro on a 1S pack, and it renders like analog goggles (the real Betaflight OSD font,
+fisheye lens, grain, and video breakup behind walls) or, in digital mode, like HD goggles.
 
 ```
 cargo run --release                       # fly
 cargo run --release -- --import-bf diff.txt   # import rates/OSD from a Betaflight `diff all`
 cargo run --release -- --sound-preview a.wav  # render 9 s of motor sound (idle, hover, punch, spin)
+cargo run --release -- --map maps/garage.toml # fly a map without changing the config
+cargo run --release -- --tour garage.mp4 --map maps/garage.toml   # render a fly-through video
+cargo run --release -- --still 0,25,-80,180,-6 shot.png --map maps/coast.toml  # one frame from x,y,z,yaw,pitch
 ```
 
 ## Controls
@@ -51,6 +54,10 @@ Other keys:
     fisheye lens, chroma smear, grain and scanlines.
   - Signal breakup comes from a 5.8 GHz link model (VTX power, distance, walls): line jitter,
     tearing, colour loss, snow, dropped frames.
+  - **Digital mode** (`[video] system = "digital"`, or *Video system* in the Esc menu) is like a
+    DJI O4 / Walksnail feed: a clean 16:9 HD picture with Betaflight's 53×20 HD OSD canvas.
+    It stays perfect until the link gets weak, then the bitrate drops (softer picture), blocks
+    appear, the picture stutters, and it freezes on the last frame when the link is lost.
 - **Betaflight OSD:**
   - Drawn like a MAX7456 chip: a 30×16 grid of glyphs from the official Betaflight font,
     composited into the video so it tears along with the picture.
@@ -61,8 +68,10 @@ Other keys:
 - **Motor sound:** synthesized live from each motor's RPM. Each motor has a 3-blade buzz and a
   6-pole-pair motor whine, with flight-controller RPM jitter that makes the warble. On top of
   that: duct whoosh, Doppler, and muffling with distance and walls.
-- **Lighting:** baked at startup by ray-tracing direct light, hard shadows and ambient
-  occlusion (about 0.2 s), so there are no real-time shadow maps.
+- **Lighting:** baked at startup by ray-tracing lamps or the sun, hard shadows and ambient
+  occlusion (0.3 to 2.6 s depending on the map). The outdoor Ocean Shore map instead uses a
+  physically based sky with distance haze, a real-time sun with cascaded shadows, and sky
+  lighting.
 - **Gates and laps:**
   - A gate course with lap timing.
   - A ghost of your best lap, saved per map in `ghosts/`.
@@ -85,14 +94,14 @@ in a later version, they get merged into your existing file automatically.
 
 | Section | What's in it |
 |---|---|
-| `map` | Map file to fly (`""` is the built-in house) |
+| `map` | Map file to fly, e.g. `"maps/garage.toml"` (`""` is the built-in house) |
 | `[quad]` | Mass, thrust, motor lag, inertia, PID gains, drag, battery, propwash, `small_angle`, turtle power |
 | `[rates]` | `kind = "actual"` (center/max/expo) or `"betaflight"` (rc_rate/super_rate/expo); throttle mid, expo and limit |
 | `[angle]` | Tilt limit, levelling strength, start in angle mode |
 | `[camera]` | Uptilt and horizontal FOV |
-| `[video]` | Render resolution, analog effects, fisheye, grain, VTX power, wall loss, `present_mode` (mailbox, immediate or vsync), `fps_cap` |
+| `[video]` | `system` (`"analog"` or `"digital"`), render resolution, analog effects, fisheye, grain, VTX power, wall loss, `present_mode` (mailbox, immediate or vsync), `fps_cap` |
 | `[sound]` | On/off (`enabled`, default off) and volume |
-| `[osd]` | Craft name, element positions on BF's 30×16 grid, horizon, sidebars, crosshairs, stats, voltage warnings |
+| `[osd]` | Craft name, element positions on BF's 30×16 grid (spread over the 53×20 HD grid in digital mode), horizon, sidebars, crosshairs, stats, voltage warnings |
 
 ### Importing from Betaflight
 
@@ -111,26 +120,48 @@ It imports from the active rate profile:
 
 ## Maps
 
-Maps are TOML files made of boxes; `maps/house.toml` is the built-in one. Each map defines:
-- Materials (wood, plaster or checker texture, or a flat color)
-- Lights
-- Boxes, each with min/max corners and a material
-- A gate course
-- The spawn point and where the pilot stands
+Seven maps come with it (pick one in the Esc menu):
 
-Put new maps in `maps/` and pick them in the menu or with `map = "maps/yours.toml"`.
+| Map | |
+|---|---|
+| House (built in) | Living room and kitchen, 7 gates |
+| Kids' Room | Small bedroom whoop track: under the bed, a cardboard tunnel, over the wardrobe |
+| Garage | Under the car (22 cm), under the workbench, over a hanging kayak |
+| Office | Two under-desk runs in a line, a meeting-room door and interior window |
+| Bando Warehouse | 30 × 20 m: open racking bays, mezzanine with open stairs, scaffold tower, containers |
+| Backyard | Outdoor with sun and sky: trampoline, swing set, a shed to fly straight through |
+| Ocean Shore | A sandy bay with a pier, sea stacks, dunes and a snow-capped mountain range behind: real sky, sun shadows and an ocean with waves and surf |
+
+Maps are TOML files in `maps/`. They're made of boxes (optionally rotated, for ramps and
+leaning planks) and cylinders, with 13 procedural textures, lamps or a sun, and square, round
+and dive gates. A map can also have procedural terrain (a coastline with mountains) and an
+ocean, with a physically based sky. Saving a map file while the sim is running rebuilds it in about a second.
+The full format is in [`maps/README.md`](maps/README.md).
+
+**Tour videos:** `--tour out.mp4` renders a smooth fly-through of the map's course and exits:
+take-off from the spawn point, one lap through every gate, stopping just past the first gate. Frames
+are rendered at a fixed time step and piped to ffmpeg, so the video is smooth however slowly
+your GPU renders. Options: `--size 1920x1080`, `--fps 60`, `--fov 62` (vertical degrees),
+`--speed 3` (top speed in m/s; by default it's picked from the course length, giving 25–40 s).
+The camera path is pushed clear of walls and furniture automatically, and `cargo test` checks
+that no tour touches anything. Where the automatic path can't find its way around something,
+add `via` points to a gate (see the map format).
 
 ## Code map
 
 | File | What it does |
 |---|---|
 | `src/quad.rs` | Flight model, PID, mixer, turtle mode, collisions, lap timing |
-| `src/world.rs` | Map loading, merged meshes, gates, procedural textures |
-| `src/bake.rs` | Lightmap ray tracer |
+| `src/world.rs` | Map format and loading, merged meshes, gates, procedural textures |
+| `src/geom.rs` | Shapes (rotated boxes, cylinders): collision, ray tests, faces |
+| `src/bake.rs` | Lightmap ray tracer (lamps, sun, ambient occlusion) |
 | `src/video.rs` + `src/shaders/analog.wgsl` | Low-res render target, fisheye, analog effects, FPS cap |
 | `src/osd.rs` | MAX7456-style Betaflight OSD, radio/video link model, flight stats |
 | `src/sound.rs` | Procedural motor sound |
 | `src/replay.rs` | Best-lap ghost, DVR recording |
+| `src/tour.rs` | `--tour` fly-through videos and `--still` renders: path planning and frame capture |
+| `src/terrain.rs` | Procedural coastline terrain, ocean material, sky/atmosphere setup |
+| `src/shaders/water.wesl` | Ocean surface: waves, depth colour, caustics, surf foam |
 | `src/settings.rs` | Hot reload, in-game menu |
 | `src/bfimport.rs` | Betaflight `diff` import |
 | `src/input.rs` | Radio, gamepad and keyboard input |

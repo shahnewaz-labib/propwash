@@ -12,7 +12,7 @@
 
 use crate::config::Config;
 use crate::quad::QuadState;
-use crate::world::{segment_hits_box, Colliders, MapInfo};
+use crate::world::{Colliders, MapInfo};
 use bevy::audio::{AddAudioSource, ChannelCount, Decodable, SampleRate, Source};
 use bevy::prelude::*;
 use std::f32::consts::TAU;
@@ -285,7 +285,7 @@ fn feed(cfg: Res<Config>, q: Res<QuadState>, map: Res<MapInfo>, colliders: Res<C
     let walls = colliders
         .0
         .iter()
-        .filter(|b| (b.max - b.min).max_element() > 1.0 && segment_hits_box(map.pilot, q.pos, b.min, b.max))
+        .filter(|b| b.size() > 1.0 && b.segment_hits(map.pilot, q.pos))
         .count() as f32;
     let approach = q.vel.dot(to_pilot / d);
     store(&state.0.doppler, 343.0 / (343.0 - approach.clamp(-60.0, 60.0)));

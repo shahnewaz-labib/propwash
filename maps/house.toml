@@ -1,5 +1,7 @@
-# fpv-sim map: everything is axis-aligned boxes (min/max corners in metres, Y up).
-# Copy this file, edit it, and point `map = "maps/yours.toml"` at it in fpv-sim.toml.
+# fpv-sim map: boxes (min/max corners in metres, Y up), lights and gates. Boxes can also be
+# rotated, and there are cylinders, a sun and sky for outdoor maps, and more textures and gate
+# types: see maps/README.md. Copy a map, edit it, and point `map = "maps/yours.toml"` at it in
+# fpv-sim.toml (the map hot-reloads while you fly).
 
 name = "House"
 spawn = [2.6, 1.8]          # x, z on the floor
@@ -8,7 +10,8 @@ pilot = [3.6, 1.6, 2.8]     # where you stand: line-of-sight camera + radio/vide
 ambient = 260.0             # fill light (baked into the lightmap with ambient occlusion)
 lightmap_density = 20.0     # lightmap texels per metre
 
-# Materials. texture = wood | plaster | checker | none; tile = metres per texture repeat.
+# Materials. texture = wood | plaster | checker | brick | concrete | carpet | metal | grass |
+# asphalt | bark | tiles | leaves | cardboard (or none); tile = metres per texture repeat.
 [materials]
 floor_wood = { texture = "wood", tile = 1.2, color = [1.0, 1.0, 1.0], roughness = 0.55 }
 floor_tile = { texture = "checker", tile = 0.8, color = [0.85, 0.85, 0.85], roughness = 0.4 }
@@ -214,7 +217,8 @@ min = [3.3, 0.0, -9.4]
 max = [3.95, 1.9, -8.4]
 mat = "white"
 
-# ---- gate course, flown in order. facing = axis the opening faces (x or z).
+# ---- gate course, flown in order. facing = axis you fly along through it (x, z, or y for a
+# dive gate); shape = square or hoop.
 # frame = "solid" (free-standing gate with a stand, collidable) or "marker" (slim outline for
 # openings that already exist, e.g. under a table or through a doorway).
 [[gate]]

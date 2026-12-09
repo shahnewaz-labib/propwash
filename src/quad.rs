@@ -55,7 +55,7 @@ pub struct QuadState {
 impl QuadState {
     /// Fresh quad sitting on the floor at the map's spawn point.
     pub fn at_spawn(map: &MapInfo) -> Self {
-        let pos = Vec3::new(map.spawn.x, 0.046, map.spawn.z);
+        let pos = map.spawn + Vec3::Y * 0.046;
         Self { pos, prev_pos: pos, rot: Quat::from_rotation_y(map.spawn_yaw.to_radians()), ..default() }
     }
 }
@@ -318,31 +318,13 @@ pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Collid
         q.rot = (r * Quat::from_axis_angle(w / w.length(), angle)).normalize();
     }
 
-    // --- Collisions: sphere vs boxes ---
+    // --- Collisions: sphere vs map solids ---
     let mut hit_speed: f32 = 0.0;
-    for b in &colliders.0 {
-        let closest = q.pos.clamp(b.min, b.max);
-        let d = q.pos - closest;
-        let dist2 = d.length_squared();
-        if dist2 >= qc.radius * qc.radius {
-            continue;
-        }
-        let (normal, depth) = if dist2 > 1e-10 {
-            let dist = dist2.sqrt();
-            (d / dist, qc.radius - dist)
-        } else {
-            // Center inside the box (tunnelled): push out along the shallowest face.
-            let to_min = q.pos - b.min;
-            let to_max = b.max - q.pos;
-            let faces = [
-                (to_min.x, -Vec3::X), (to_max.x, Vec3::X),
-                (to_min.y, -Vec3::Y), (to_max.y, Vec3::Y),
-                (to_min.z, -Vec3::Z), (to_max.z, Vec3::Z),
-            ];
-            let (pen, n) = faces.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
-            (n, pen + qc.radius)
-        };
+    let mut on_ground = false;
+    let contacts: Vec<(Vec3, f32)> = colliders.contacts(q.pos, qc.radius).collect();
+    for (normal, depth) in contacts {
         q.pos += normal * depth;
+        on_ground |= normal.y > 0.7;
         let vn = q.vel.dot(normal);
         if vn < 0.0 {
             hit_speed = hit_speed.max(-vn);
@@ -362,7 +344,7 @@ pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Collid
     }
 
     // Resting disarmed on the floor: settle level-ish so you can re-arm.
-    if !q.armed && q.pos.y <= qc.radius + 0.002 && q.vel.length() < 0.05 {
+    if !q.armed && on_ground && q.vel.length() < 0.05 {
         let (yaw, _, _) = q.rot.to_euler(EulerRot::YXZ);
         let r = q.rot;
         q.rot = r.slerp(Quat::from_rotation_y(yaw), (dt * 4.0).min(1.0));
@@ -461,7 +443,8 @@ fn handle_reset(
     mut race: ResMut<RaceState>,
     mut kb: ResMut<KeyboardState>,
 ) {
-    if sticks.reset || map.is_changed() {
+    // R, a new map, or falling off the edge of an outdoor map.
+    if sticks.reset || map.is_changed() || q.pos.y < -20.0 {
         let crashes = if map.is_changed() { 0 } else { q.crashes };
         *q = QuadState { crashes, ..QuadState::at_spawn(&map) };
         race.next_gate = 0;
@@ -498,10 +481,10 @@ fn highlight_next_gate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::Aabb;
+    use crate::world::Solid;
 
     fn sim(cfg: &Config, q: &mut QuadState, sticks: Sticks, secs: f32) {
-        let walls = Colliders(vec![]);
+        let walls = Colliders(vec![], None);
         for _ in 0..(secs * PHYSICS_HZ as f32) as usize {
             step(q, cfg, &sticks, &walls, 1.0 / PHYSICS_HZ as f32);
         }
@@ -550,7 +533,7 @@ mod tests {
         sim(cfg, &mut q, s, 0.05); // let motors spool
         let (mut sum, mut n, mut peak) = (0.0, 0, 0.0f32);
         for _ in 0..200 {
-            step(&mut q, cfg, &s, &Colliders(vec![]), 1.0 / PHYSICS_HZ as f32);
+            step(&mut q, cfg, &s, &Colliders(vec![], None), 1.0 / PHYSICS_HZ as f32);
             let w = q.omega;
             sum += w.x * w.x + w.z * w.z;
             n += 1;
@@ -587,7 +570,7 @@ mod tests {
         s.arm_switch = true;
         let (mut t90, mut peak) = (f32::NAN, 0.0f32);
         for k in 0..250 {
-            step(&mut q, cfg, &s, &Colliders(vec![]), 1.0 / PHYSICS_HZ as f32);
+            step(&mut q, cfg, &s, &Colliders(vec![], None), 1.0 / PHYSICS_HZ as f32);
             let w = q.omega[axis].abs().to_degrees();
             if t90.is_nan() && w >= 0.9 * target_dps {
                 t90 = k as f32 * 2.0;
@@ -655,7 +638,7 @@ mod tests {
     #[test]
     fn turtle_mode_flips_back_over() {
         let cfg = Config::default();
-        let floor = Colliders(vec![Aabb { min: Vec3::new(-5.0, -0.1, -5.0), max: Vec3::new(5.0, 0.0, 5.0) }]);
+        let floor = Colliders(vec![Solid::from_aabb(Vec3::new(-5.0, -0.1, -5.0), Vec3::new(5.0, 0.0, 5.0))], None);
         let mut q = QuadState::default();
         q.rot = Quat::from_rotation_z(std::f32::consts::PI); // upside down on the floor
         let run = |q: &mut QuadState, s: Sticks, secs: f32| {

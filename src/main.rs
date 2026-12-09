@@ -1,13 +1,17 @@
 mod bake;
 mod bfimport;
 mod config;
+mod geom;
 mod hud;
 mod input;
 mod osd;
 mod quad;
+mod radio;
 mod replay;
 mod settings;
 mod sound;
+mod terrain;
+mod tour;
 mod video;
 mod world;
 
@@ -40,9 +44,20 @@ fn main() {
         }
         return;
     }
-    let cfg = config::Config::load_or_create();
-    App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
+    let mut cfg = config::Config::load_or_create();
+    // --map overrides the map for this run (not saved).
+    if let Some(m) = args.iter().position(|a| a == "--map").and_then(|i| args.get(i + 1)) {
+        cfg.map = m.clone();
+    }
+    let tour = tour::TourArgs::from_args(&args);
+    if tour.is_some() {
+        cfg.sound.enabled = false;
+        cfg.ghost = false;
+    }
+    let mut app = App::new();
+    app
+        // Radios are read through our own gilrs instance (radio.rs), which handles hotplug.
+        .add_plugins(DefaultPlugins.build().disable::<bevy::gilrs::GilrsPlugin>().set(WindowPlugin {
             primary_window: Some(Window {
                 title: "fpv-sim".into(),
                 present_mode: settings::present_mode(&cfg.video.present_mode),
@@ -50,12 +65,19 @@ fn main() {
                 ..default()
             }),
             ..default()
+        }).set(bevy::render::RenderPlugin {
+            // A tour video must not show half-loaded frames while shaders compile.
+            synchronous_pipeline_compilation: tour.is_some(),
+            ..default()
         }))
         .insert_resource(cfg)
-        .add_plugins((input::InputPlugin, world::WorldPlugin, quad::QuadPlugin, hud::HudPlugin, osd::OsdPlugin, video::VideoPlugin, sound::SoundPlugin))
-        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin))
-        .add_plugins(fps_logging)
-        .run();
+        .add_plugins((radio::RadioPlugin, input::InputPlugin, world::WorldPlugin, quad::QuadPlugin, hud::HudPlugin, osd::OsdPlugin, video::VideoPlugin, sound::SoundPlugin))
+        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin))
+        .add_plugins(fps_logging);
+    if let Some(t) = tour {
+        app.insert_resource(t).add_plugins(tour::TourPlugin);
+    }
+    app.run();
 }
 
 /// `FPV_FPS=1` logs frame time / FPS once a second (for performance work).

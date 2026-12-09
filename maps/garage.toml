@@ -1,0 +1,285 @@
+# Garage: tight and cluttered. A car you can fly under (22 cm clearance), a workbench to thread
+# beneath, a kayak hanging just under the ceiling, metal shelving and a water heater.
+# 7 x 6 m, 2.8 m ceiling. See maps/README.md for the format.
+
+name = "Garage"
+spawn = [2.0, 2.2]
+spawn_yaw = 0.0
+pilot = [0.3, 1.6, 2.6]
+ambient = 200.0
+ambient_color = [0.95, 0.97, 1.0]
+lightmap_density = 24.0
+ao_distance = 0.5
+
+[materials]
+floor     = { texture = "concrete", tile = 2.0, color = [0.72, 0.72, 0.7], roughness = 0.8 }
+wall      = { texture = "plaster", tile = 2.0, color = [0.78, 0.8, 0.8], roughness = 0.95 }
+ceiling   = { texture = "plaster", tile = 2.0, color = [0.85, 0.85, 0.85], roughness = 1.0 }
+door      = { texture = "metal", tile = 0.5, color = [0.82, 0.82, 0.8], roughness = 0.6 }
+daylight  = { color = [0.9, 0.95, 1.0], emissive = [3.0, 3.2, 3.6] }
+tube      = { color = [1.0, 1.0, 1.0], emissive = [12.0, 12.0, 12.5] }
+carbody   = { color = [0.55, 0.06, 0.05], roughness = 0.3 }
+glass     = { color = [0.06, 0.08, 0.1], roughness = 0.1 }
+tyre      = { color = [0.04, 0.04, 0.04], roughness = 0.9 }
+bench     = { texture = "wood", tile = 1.0, color = [0.9, 0.85, 0.75], roughness = 0.7 }
+pegboard  = { color = [0.55, 0.42, 0.28], roughness = 0.9 }
+tool_red  = { color = [0.7, 0.08, 0.05], roughness = 0.4 }
+tool_grey = { color = [0.4, 0.42, 0.45], roughness = 0.4 }
+shelf     = { texture = "metal", tile = 0.8, color = [0.35, 0.37, 0.4], roughness = 0.5 }
+cardboard = { texture = "cardboard", tile = 0.6, roughness = 0.95 }
+paint     = { color = [0.85, 0.85, 0.8], roughness = 0.4 }
+heater    = { color = [0.9, 0.9, 0.88], roughness = 0.4 }
+kayak     = { color = [0.95, 0.65, 0.05], roughness = 0.3 }
+rack      = { color = [0.2, 0.2, 0.22], roughness = 0.5 }
+bin       = { color = [0.15, 0.3, 0.15], roughness = 0.7 }
+mower     = { color = [0.1, 0.45, 0.15], roughness = 0.5 }
+
+# Two fluorescent tubes.
+[[light]]
+pos = [-1.6, 2.6, 0.0]
+intensity = 70000.0
+color = [0.95, 0.97, 1.0]
+fixture = false
+[[light]]
+pos = [1.6, 2.6, -0.3]
+intensity = 70000.0
+color = [0.95, 0.97, 1.0]
+fixture = false
+
+# ---- shell ----
+[[box]]
+min = [-3.5, -0.1, -3.0]
+max = [3.5, 0.0, 3.0]
+mat = "floor"
+[[box]]
+min = [-3.5, 2.8, -3.0]
+max = [3.5, 2.9, 3.0]
+mat = "ceiling"
+[[box]]
+min = [-3.6, 0.0, -3.0]
+max = [-3.5, 2.8, 3.0]
+mat = "wall"
+[[box]]
+min = [3.5, 0.0, -3.0]
+max = [3.6, 2.8, 3.0]
+mat = "wall"
+[[box]]
+min = [-3.5, 0.0, -3.1]
+max = [3.5, 2.8, -3.0]
+mat = "wall"
+[[box]]
+min = [-3.5, 0.0, 3.0]
+max = [3.5, 2.8, 3.1]
+mat = "wall"
+# roll-up door with a strip of windows
+[[box]]
+min = [-2.5, 0.0, 2.96]
+max = [2.5, 2.3, 3.0]
+mat = "door"
+[[box]]
+min = [-2.0, 1.55, 2.95]
+max = [2.0, 1.75, 2.96]
+mat = "daylight"
+# light tubes
+[[box]]
+center = [-1.6, 2.78, 0.0]
+size = [0.1, 0.04, 1.3]
+mat = "tube"
+[[box]]
+center = [1.6, 2.78, -0.3]
+size = [0.1, 0.04, 1.3]
+mat = "tube"
+
+# ---- car (nose towards the door); 22 cm under the body ----
+[[box]]
+center = [-1.6, 0.56, 0.0]
+size = [1.8, 0.68, 4.3]
+mat = "carbody"
+[[box]]
+center = [-1.6, 1.15, -0.2]
+size = [1.6, 0.5, 2.2]
+mat = "glass"
+[[box]]
+center = [-1.6, 1.42, -0.2]
+size = [1.5, 0.04, 1.9]
+mat = "carbody"
+[[cylinder]]
+base = [-2.52, 0.32, -1.35]
+axis = "x"
+length = 0.22
+radius = 0.32
+mat = "tyre"
+repeat = [2, 0.0, 0.0, 2.7]
+[[cylinder]]
+base = [-0.9, 0.32, -1.35]
+axis = "x"
+length = 0.22
+radius = 0.32
+mat = "tyre"
+repeat = [2, 0.0, 0.0, 2.7]
+
+# ---- workbench + pegboard on the back wall ----
+[[box]]
+min = [0.0, 0.85, -2.95]
+max = [3.0, 0.92, -2.25]
+mat = "bench"
+[[box]]
+center = [0.05, 0.425, -2.3]
+size = [0.06, 0.85, 0.06]
+mat = "bench"
+repeat = [2, 2.9, 0.0, 0.0]
+[[box]]
+center = [0.05, 0.425, -2.9]
+size = [0.06, 0.85, 0.06]
+mat = "bench"
+repeat = [2, 2.9, 0.0, 0.0]
+[[box]]
+min = [0.0, 1.05, -3.0]
+max = [3.0, 1.9, -2.97]
+mat = "pegboard"
+# tools: wrenches, a saw, a vice, a toolbox
+[[box]]
+center = [0.4, 1.5, -2.95]
+size = [0.03, 0.3, 0.02]
+mat = "tool_grey"
+repeat = [6, 0.08, 0.0, 0.0]
+[[box]]
+center = [1.6, 1.45, -2.95]
+size = [0.5, 0.15, 0.02]
+mat = "tool_red"
+[[box]]
+center = [2.5, 1.0, -2.6]
+size = [0.45, 0.16, 0.25]
+mat = "tool_red"
+[[box]]
+center = [0.6, 1.0, -2.5]
+size = [0.2, 0.16, 0.15]
+mat = "tool_grey"
+
+# ---- metal shelving on the right wall ----
+[[box]]
+center = [3.02, 1.0, -1.58]
+size = [0.04, 2.0, 0.04]
+mat = "shelf"
+repeat = [2, 0.0, 0.0, 2.56]
+[[box]]
+center = [3.43, 1.0, -1.58]
+size = [0.04, 2.0, 0.04]
+mat = "shelf"
+repeat = [2, 0.0, 0.0, 2.56]
+[[box]]
+center = [3.225, 0.1, -0.3]
+size = [0.45, 0.03, 2.6]
+mat = "shelf"
+repeat = [5, 0.0, 0.47, 0.0]
+[[box]]
+center = [3.2, 0.33, -1.0]
+size = [0.4, 0.42, 0.5]
+mat = "cardboard"
+repeat = [2, 0.0, 0.94, 1.2]
+[[box]]
+center = [3.2, 0.8, 0.5]
+size = [0.38, 0.4, 0.55]
+mat = "cardboard"
+repeat = [2, 0.0, 0.94, -0.9]
+[[cylinder]]
+base = [3.2, 0.585, -1.2]
+radius = 0.09
+height = 0.2
+mat = "paint"
+repeat = [4, 0.0, 0.0, 0.22]
+[[cylinder]]
+base = [3.2, 1.525, 0.3]
+radius = 0.09
+height = 0.2
+mat = "paint"
+repeat = [3, 0.0, 0.0, 0.22]
+
+# ---- kayak on a ceiling rack (30 cm gap above it) ----
+[[cylinder]]
+base = [0.3, 2.15, 1.0]
+radius = 0.015
+height = 0.65
+mat = "rack"
+repeat = [2, 2.4, 0.0, 0.0]
+[[cylinder]]
+base = [0.3, 2.15, 2.0]
+radius = 0.015
+height = 0.65
+mat = "rack"
+repeat = [2, 2.4, 0.0, 0.0]
+[[cylinder]]
+base = [0.3, 2.15, 1.0]
+axis = "z"
+length = 1.0
+radius = 0.02
+mat = "rack"
+repeat = [2, 2.4, 0.0, 0.0]
+[[box]]
+center = [1.5, 2.35, 1.5]
+size = [3.2, 0.3, 0.6]
+mat = "kayak"
+
+# ---- odds and ends ----
+[[cylinder]]
+base = [-3.1, 0.0, -2.6]
+radius = 0.3
+height = 1.6
+mat = "heater"
+[[cylinder]]
+base = [-3.1, 0.0, 2.6]
+radius = 0.28
+height = 1.0
+mat = "bin"
+repeat = [2, 0.0, 0.0, -0.62]
+[[box]]
+center = [3.0, 0.25, 2.4]
+size = [0.5, 0.3, 0.7]
+mat = "mower"
+[[box]]
+center = [3.0, 0.65, 1.95]
+size = [0.45, 0.04, 0.6]
+pitch = 55.0
+mat = "rack"
+[[box]]
+center = [-2.2, 0.2, 2.65]
+size = [0.5, 0.4, 0.4]
+mat = "cardboard"
+[[box]]
+center = [-2.2, 0.55, 2.65]
+size = [0.4, 0.3, 0.35]
+mat = "cardboard"
+yaw = 20.0
+
+# ---- course: 6 gates ----
+[[gate]]
+center = [2.0, 0.6, 0.6]
+facing = "z"
+via = [[-0.3, 2.3, 1.5], [0.8, 1.0, 1.9]]   # end of the lap: down off the kayak run
+size = [0.5, 0.5]
+[[gate]]
+center = [1.5, 0.42, -2.6]   # under the workbench
+facing = "x"
+size = [0.5, 0.6]
+frame = "marker"
+[[gate]]
+center = [-3.0, 0.9, -1.0]   # gap between the car and the wall
+facing = "z"
+shape = "hoop"
+size = [0.6, 0.6]
+[[gate]]
+center = [-1.6, 0.11, 0.0]   # under the car
+facing = "x"
+size = [1.6, 0.15]
+frame = "marker"
+[[gate]]
+center = [1.6, 1.2, -0.6]
+facing = "x"
+shape = "hoop"
+size = [0.6, 0.6]
+[[gate]]
+center = [1.5, 2.65, 1.5]    # over the kayak
+via = [[3.3, 2.6, 1.5]]
+facing = "x"
+size = [0.55, 0.22]
+frame = "marker"

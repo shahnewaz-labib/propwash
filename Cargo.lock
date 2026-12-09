@@ -2734,6 +2734,7 @@ name = "fpv-sim"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "gilrs",
  "raw-window-handle",
  "serde",
  "toml 0.9.12+spec-1.1.0",

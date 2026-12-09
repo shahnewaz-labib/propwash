@@ -183,7 +183,11 @@ impl Default for CameraConfig {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct VideoConfig {
-    /// Internal render resolution (4:3). Analog video is ~720x576, so this is plenty and cheap.
+    /// "analog" (4:3, MAX7456 OSD, snow when the signal fades) or "digital" (16:9 HD like a DJI
+    /// O4 / Walksnail: clean picture, HD OSD, stutter, blocks and freezes when the signal fades).
+    pub system: String,
+    /// Internal render resolution for analog (4:3). Analog video is ~720x576, so this is plenty.
+    /// Digital renders 16:9 at the same height.
     pub width: u32,
     pub height: u32,
     /// Analog effects: grain, scanlines, chroma smear, signal breakup.
@@ -200,11 +204,34 @@ pub struct VideoConfig {
     pub present_mode: String,
     /// Frame-rate cap, 0 = uncapped.
     pub fps_cap: f32,
+    /// Digital: render at this multiple of the window's pixels (supersampling keeps the wide lens
+    /// sharp in the middle and smooth at the edges).
+    pub digital_scale: f32,
+    /// Digital: motion blur from the camera's shutter, like real HD footage.
+    pub motion_blur: bool,
+}
+
+impl VideoConfig {
+    pub fn digital(&self) -> bool {
+        self.system == "digital"
+    }
+
+    /// Picture aspect ratio: 4:3 analog, 16:9 digital.
+    pub fn aspect(&self) -> f32 {
+        if self.digital() { 16.0 / 9.0 } else { 4.0 / 3.0 }
+    }
+
+    /// Size of the image the FPV camera renders into (digital follows the window instead, see
+    /// `video::digital_resolution`; this is just its starting size).
+    pub fn target_size(&self) -> (u32, u32) {
+        if self.digital() { (1920, 1080) } else { (self.width.clamp(160, 3840), self.height.clamp(120, 2160)) }
+    }
 }
 
 impl Default for VideoConfig {
     fn default() -> Self {
         Self {
+            system: "analog".into(),
             width: 960,
             height: 720,
             analog: true,
@@ -214,6 +241,8 @@ impl Default for VideoConfig {
             wall_loss_db: 10.0,
             present_mode: "mailbox".into(),
             fps_cap: 0.0,
+            digital_scale: 1.4,
+            motion_blur: true,
         }
     }
 }

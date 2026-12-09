@@ -1,0 +1,277 @@
+# Kids' room whoop track: a small bedroom with a technical 11-gate course. Under the bed, through
+# a cardboard tunnel, under the desk, over the wardrobe, a dive gate and a hoop on the toy box.
+# 5 x 4 m, 2.5 m ceiling. Real whoop-sized gates (30-45 cm). See maps/README.md for the format.
+
+name = "Kids' Room"
+spawn = [1.25, 1.0]
+spawn_yaw = 0.0
+pilot = [-1.4, 1.1, -0.5]   # sitting on the bed
+ambient = 260.0
+lightmap_density = 32.0
+ao_distance = 0.4
+
+[materials]
+carpet    = { texture = "carpet", tile = 0.8, color = [0.8, 0.72, 0.6], roughness = 1.0 }
+rug       = { texture = "carpet", tile = 0.4, color = [0.85, 0.35, 0.3], roughness = 1.0 }
+wall      = { texture = "plaster", tile = 2.0, color = [0.7, 0.85, 0.95], roughness = 0.95 }
+wall2     = { texture = "plaster", tile = 2.0, color = [0.98, 0.92, 0.75], roughness = 0.95 }
+ceiling   = { color = [0.97, 0.97, 0.97], roughness = 1.0 }
+daylight  = { color = [0.9, 0.95, 1.0], emissive = [3.5, 3.8, 4.2] }
+frame     = { color = [0.95, 0.95, 0.95], roughness = 0.5 }
+bed       = { texture = "wood", tile = 1.0, color = [1.0, 0.95, 0.9], roughness = 0.6 }
+mattress  = { color = [0.3, 0.55, 0.85], roughness = 1.0 }
+pillow    = { color = [0.95, 0.95, 0.9], roughness = 1.0 }
+desk      = { texture = "wood", tile = 1.0, color = [0.95, 0.9, 0.85], roughness = 0.5 }
+chair     = { color = [0.95, 0.75, 0.1], roughness = 0.5 }
+wardrobe  = { color = [0.95, 0.95, 0.93], roughness = 0.6 }
+shelf     = { texture = "wood", tile = 1.0, color = [0.8, 0.75, 0.7], roughness = 0.6 }
+book_r    = { color = [0.75, 0.15, 0.12], roughness = 0.8 }
+book_g    = { color = [0.15, 0.55, 0.25], roughness = 0.8 }
+book_b    = { color = [0.15, 0.3, 0.7], roughness = 0.8 }
+toybox    = { color = [0.2, 0.6, 0.35], roughness = 0.6 }
+cardboard = { texture = "cardboard", tile = 0.6, roughness = 0.95 }
+block_r   = { color = [0.9, 0.15, 0.1], roughness = 0.5 }
+block_y   = { color = [0.95, 0.8, 0.1], roughness = 0.5 }
+block_b   = { color = [0.1, 0.35, 0.85], roughness = 0.5 }
+ball      = { color = [0.95, 0.4, 0.6], roughness = 0.4 }
+screen    = { color = [0.05, 0.05, 0.06], emissive = [0.8, 1.0, 1.4] }
+
+[[light]]
+pos = [0.0, 2.3, 0.0]
+intensity = 55000.0
+[[light]]
+pos = [2.1, 1.5, 0.8]
+intensity = 12000.0
+color = [0.85, 0.9, 1.0]
+range = 6.0
+fixture = false
+
+# ---- shell ----
+[[box]]
+min = [-2.5, -0.1, -2.0]
+max = [2.5, 0.0, 2.0]
+mat = "carpet"
+[[box]]
+min = [-2.5, 2.5, -2.0]
+max = [2.5, 2.6, 2.0]
+mat = "ceiling"
+[[box]]
+min = [-2.6, 0.0, -2.0]
+max = [-2.5, 2.5, 2.0]
+mat = "wall"
+[[box]]
+min = [2.5, 0.0, -2.0]
+max = [2.6, 2.5, 2.0]
+mat = "wall2"
+[[box]]
+min = [-2.5, 0.0, -2.1]
+max = [2.5, 2.5, -2.0]
+mat = "wall2"
+[[box]]
+min = [-2.5, 0.0, 2.0]
+max = [2.5, 2.5, 2.1]
+mat = "wall"
+# window
+[[box]]
+min = [2.49, 0.9, 0.2]
+max = [2.5, 1.9, 1.4]
+mat = "daylight"
+[[box]]
+center = [2.47, 0.88, 0.8]
+size = [0.06, 0.04, 1.3]
+mat = "frame"
+# round rug
+[[cylinder]]
+base = [0.3, 0.0, 0.2]
+radius = 0.9
+height = 0.008
+mat = "rug"
+
+# ---- bed, 65 cm from the left wall: 25 cm to fly under it ----
+[[box]]
+center = [-1.4, 0.27, -0.95]
+size = [0.9, 0.04, 1.9]
+mat = "bed"
+[[box]]
+center = [-1.4, 0.38, -0.95]
+size = [0.88, 0.18, 1.88]
+mat = "mattress"
+[[box]]
+center = [-1.4, 0.52, -1.7]
+size = [0.6, 0.1, 0.35]
+mat = "pillow"
+[[box]]
+center = [-1.83, 0.125, -1.88]
+size = [0.04, 0.25, 0.04]
+mat = "bed"
+repeat = [2, 0.86, 0.0, 0.0]
+[[box]]
+center = [-1.83, 0.125, -0.02]
+size = [0.04, 0.25, 0.04]
+mat = "bed"
+repeat = [2, 0.86, 0.0, 0.0]
+[[box]]
+center = [-1.4, 0.55, -1.93]
+size = [0.9, 0.6, 0.04]
+mat = "bed"
+
+# ---- desk on the window side of the far wall, chair turned out ----
+[[box]]
+min = [0.5, 0.68, 1.4]
+max = [1.7, 0.72, 2.0]
+mat = "desk"
+[[box]]
+center = [0.52, 0.34, 1.42]
+size = [0.04, 0.68, 0.04]
+mat = "desk"
+repeat = [2, 1.16, 0.0, 0.0]
+[[box]]
+center = [0.52, 0.34, 1.98]
+size = [0.04, 0.68, 0.04]
+mat = "desk"
+repeat = [2, 1.16, 0.0, 0.0]
+[[box]]
+center = [1.0, 0.92, 1.85]
+size = [0.45, 0.28, 0.03]
+mat = "screen"
+[[box]]
+center = [0.6, 0.42, 1.0]
+size = [0.38, 0.04, 0.38]
+yaw = 25.0
+mat = "chair"
+[[box]]
+center = [0.52, 0.65, 0.84]
+size = [0.36, 0.42, 0.04]
+yaw = 25.0
+mat = "chair"
+[[cylinder]]
+base = [0.6, 0.0, 1.0]
+radius = 0.025
+height = 0.4
+mat = "chair"
+
+# ---- wardrobe (50 cm gap above it) ----
+[[box]]
+min = [2.0, 0.0, -2.0]
+max = [2.5, 2.0, -0.8]
+mat = "wardrobe"
+
+# ---- bookshelf on the left wall ----
+[[box]]
+min = [-2.5, 0.0, 0.8]
+max = [-2.2, 1.2, 1.8]
+mat = "shelf"
+[[box]]
+center = [-2.25, 0.5, 0.95]
+size = [0.08, 0.28, 0.04]
+mat = "book_r"
+repeat = [6, 0.0, 0.0, 0.05]
+[[box]]
+center = [-2.25, 0.88, 1.2]
+size = [0.08, 0.25, 0.04]
+mat = "book_b"
+repeat = [8, 0.0, 0.0, 0.05]
+[[box]]
+center = [-2.25, 0.5, 1.4]
+size = [0.08, 0.3, 0.05]
+mat = "book_g"
+repeat = [5, 0.0, 0.0, 0.06]
+
+# ---- toys ----
+# toy box with a hoop sitting on it
+[[box]]
+center = [0.3, 0.2, -1.75]
+size = [0.6, 0.4, 0.4]
+mat = "toybox"
+# cardboard tunnel (x 0.2..1.2): two walls and a roof
+[[box]]
+center = [0.7, 0.21, -1.22]
+size = [1.0, 0.42, 0.02]
+mat = "cardboard"
+repeat = [2, 0.0, 0.0, 0.44]
+[[box]]
+center = [0.7, 0.43, -1.0]
+size = [1.0, 0.02, 0.46]
+mat = "cardboard"
+# block tower
+[[box]]
+center = [0.55, 0.05, -0.35]
+size = [0.1, 0.1, 0.1]
+mat = "block_r"
+repeat = [2, 0.0, 0.2, 0.0]
+[[box]]
+center = [0.55, 0.15, -0.35]
+size = [0.1, 0.1, 0.1]
+yaw = 30.0
+mat = "block_y"
+repeat = [2, 0.0, 0.2, 0.0]
+[[box]]
+center = [0.55, 0.45, -0.35]
+size = [0.1, 0.1, 0.1]
+yaw = 15.0
+mat = "block_b"
+# a toy car and a ball
+[[box]]
+center = [-0.3, 0.05, 0.3]
+size = [0.2, 0.1, 0.12]
+mat = "block_r"
+[[cylinder]]
+base = [1.9, 0.0, 1.0]
+radius = 0.1
+height = 0.2
+mat = "ball"
+
+# ---- course: 11 gates, about 15 s a lap ----
+[[gate]]
+center = [1.2, 0.4, 0.2]
+facing = "z"
+shape = "hoop"
+size = [0.4, 0.4]
+[[gate]]
+center = [1.2, 0.2, -1.0]    # into the cardboard tunnel
+facing = "x"
+size = [0.38, 0.36]
+frame = "marker"
+[[gate]]
+center = [-1.4, 0.13, -0.9]  # under the bed
+facing = "x"
+size = [1.4, 0.18]
+frame = "marker"
+[[gate]]
+center = [-2.17, 0.45, 0.4]  # up the gap by the wall
+facing = "z"
+shape = "hoop"
+size = [0.35, 0.35]
+[[gate]]
+center = [1.1, 0.33, 1.7]    # under the desk
+facing = "x"
+size = [0.45, 0.5]
+frame = "marker"
+[[gate]]
+center = [2.1, 0.8, 0.3]
+facing = "z"
+size = [0.4, 0.4]
+[[gate]]
+center = [2.25, 2.25, -1.4]  # over the wardrobe
+facing = "z"
+size = [0.45, 0.4]
+frame = "marker"
+[[gate]]
+center = [1.6, 1.2, -1.5]    # dive
+facing = "y"
+shape = "hoop"
+size = [0.4, 0.4]
+[[gate]]
+center = [0.3, 0.62, -1.75]  # hoop on the toy box
+facing = "x"
+shape = "hoop"
+size = [0.3, 0.3]
+[[gate]]
+center = [-0.5, 0.3, -0.6]
+facing = "z"
+size = [0.35, 0.35]
+[[gate]]
+center = [0.2, 1.1, 1.0]
+facing = "x"
+shape = "hoop"
+size = [0.4, 0.4]

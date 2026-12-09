@@ -1,0 +1,412 @@
+# Bando warehouse: a big dim hall with pillar rows, pallet racking you can fly through, a
+# mezzanine with open stairs, a scaffold tower and stacked shipping containers.
+# 30 x 20 m, 8 m roof. See maps/README.md for the format.
+
+name = "Bando Warehouse"
+spawn = [10.0, 1.0]
+spawn_yaw = 90.0            # facing -X
+pilot = [13.0, 4.8, -4.6]   # standing on the mezzanine
+ambient = 110.0
+ambient_color = [0.85, 0.9, 1.0]
+lightmap_density = 10.0
+ao_distance = 0.7
+
+[materials]
+floor     = { texture = "concrete", tile = 3.0, color = [0.8, 0.8, 0.78], roughness = 0.9 }
+wall      = { texture = "brick", tile = 1.4, color = [0.75, 0.72, 0.7], roughness = 0.95 }
+roof      = { texture = "metal", tile = 2.0, color = [0.45, 0.46, 0.48], roughness = 0.7 }
+pillar    = { texture = "concrete", tile = 1.5, color = [0.75, 0.75, 0.73], roughness = 0.9 }
+steel     = { texture = "metal", tile = 1.0, color = [0.33, 0.35, 0.38], roughness = 0.5 }
+skylight  = { color = [0.9, 0.95, 1.0], emissive = [4.0, 4.4, 5.0] }
+rack      = { color = [0.85, 0.38, 0.08], roughness = 0.6 }
+beam      = { color = [0.12, 0.25, 0.6], roughness = 0.6 }
+cardboard = { texture = "cardboard", tile = 1.0, roughness = 0.95 }
+pallet    = { texture = "wood", tile = 1.0, color = [0.85, 0.75, 0.6], roughness = 0.9 }
+mezz      = { texture = "metal", tile = 1.2, color = [0.5, 0.5, 0.5], roughness = 0.6 }
+yellow    = { color = [0.95, 0.75, 0.05], roughness = 0.5 }
+cont_red  = { texture = "metal", tile = 0.6, color = [0.65, 0.16, 0.1], roughness = 0.6 }
+cont_blue = { texture = "metal", tile = 0.6, color = [0.12, 0.3, 0.55], roughness = 0.6 }
+barrel    = { color = [0.1, 0.25, 0.65], roughness = 0.5 }
+rusty     = { color = [0.45, 0.22, 0.1], roughness = 0.9 }
+pipe      = { color = [0.55, 0.55, 0.5], roughness = 0.4 }
+scaffold  = { color = [0.7, 0.7, 0.72], roughness = 0.4 }
+plank     = { texture = "wood", tile = 1.5, roughness = 0.8 }
+
+# Daylight through the skylights (cool) and a few old work lamps (warm).
+[[light]]
+pos = [-10.0, 6.8, 0.0]
+intensity = 700000.0
+range = 24.0
+color = [0.85, 0.9, 1.0]
+fixture = false
+[[light]]
+pos = [-2.0, 6.8, 0.0]
+intensity = 700000.0
+range = 24.0
+color = [0.85, 0.9, 1.0]
+fixture = false
+[[light]]
+pos = [6.0, 6.8, 0.0]
+intensity = 700000.0
+range = 24.0
+color = [0.85, 0.9, 1.0]
+fixture = false
+[[light]]
+pos = [-6.0, 6.6, 5.5]
+intensity = 120000.0
+[[light]]
+pos = [11.5, 2.75, -6.0]
+intensity = 50000.0
+range = 10.0
+[[light]]
+pos = [-7.0, 6.6, -8.0]
+intensity = 120000.0
+
+# ---- shell ----
+[[box]]
+min = [-15.0, -0.2, -10.0]
+max = [15.0, 0.0, 10.0]
+mat = "floor"
+[[box]]
+min = [-15.0, 8.0, -10.0]
+max = [15.0, 8.2, 10.0]
+mat = "roof"
+[[box]]
+min = [-15.2, 0.0, -10.0]
+max = [-15.0, 8.0, 10.0]
+mat = "wall"
+[[box]]
+min = [15.0, 0.0, -10.0]
+max = [15.2, 8.0, 10.0]
+mat = "wall"
+[[box]]
+min = [-15.0, 0.0, 10.0]
+max = [15.0, 8.0, 10.2]
+mat = "wall"
+[[box]]
+min = [-15.0, 0.0, -10.2]
+max = [15.0, 8.0, -10.0]
+mat = "wall"
+
+# skylights
+[[box]]
+center = [-10.0, 7.97, 0.0]
+size = [2.5, 0.04, 6.0]
+mat = "skylight"
+repeat = [3, 8.0, 0.0, 0.0]
+
+# pillar rows (x = -10, -5, 0, 5, 10 at z = -4 and z = 4)
+[[box]]
+center = [-10.0, 4.0, -4.0]
+size = [0.4, 8.0, 0.4]
+mat = "pillar"
+repeat = [5, 5.0, 0.0, 0.0]
+[[box]]
+center = [-10.0, 4.0, 4.0]
+size = [0.4, 8.0, 0.4]
+mat = "pillar"
+repeat = [5, 5.0, 0.0, 0.0]
+
+# roof beams
+[[box]]
+center = [-10.0, 7.7, 0.0]
+size = [0.25, 0.5, 20.0]
+mat = "steel"
+repeat = [5, 5.0, 0.0, 0.0]
+[[box]]
+center = [0.0, 7.75, -4.0]
+size = [30.0, 0.4, 0.2]
+mat = "steel"
+repeat = [2, 0.0, 0.0, 8.0]
+
+# pipes along the left wall, and one coming down in the corner
+[[cylinder]]
+base = [-14.75, 6.0, -10.0]
+axis = "z"
+length = 20.0
+radius = 0.15
+mat = "pipe"
+repeat = [2, 0.0, 0.45, 0.0]
+[[cylinder]]
+base = [-14.75, 0.0, 9.6]
+radius = 0.12
+height = 6.0
+mat = "pipe"
+
+# ---- wall racking (z -9.8 .. -8.6), 4 bays of 3 m from x = -13 ----
+[[box]]
+center = [-13.0, 2.6, -9.75]
+size = [0.08, 5.2, 0.08]
+mat = "rack"
+repeat = [5, 3.0, 0.0, 0.0]
+[[box]]
+center = [-13.0, 2.6, -8.65]
+size = [0.08, 5.2, 0.08]
+mat = "rack"
+repeat = [5, 3.0, 0.0, 0.0]
+[[box]]
+center = [-7.0, 1.6, -9.2]
+size = [12.0, 0.1, 1.2]
+mat = "beam"
+repeat = [3, 0.0, 1.6, 0.0]
+# floor level: all four bays loaded
+[[box]]
+center = [-11.5, 0.07, -9.2]
+size = [1.2, 0.14, 1.0]
+mat = "pallet"
+repeat = [4, 3.0, 0.0, 0.0]
+[[box]]
+center = [-11.5, 0.65, -9.2]
+size = [2.4, 1.0, 1.0]
+mat = "cardboard"
+repeat = [4, 3.0, 0.0, 0.0]
+# upper levels: some bays
+[[box]]
+center = [-11.5, 2.15, -9.2]
+size = [2.2, 1.0, 1.0]
+mat = "cardboard"
+repeat = [2, 6.0, 0.0, 0.0]
+[[box]]
+center = [-8.5, 3.75, -9.2]
+size = [2.4, 1.0, 1.0]
+mat = "cardboard"
+repeat = [2, 6.0, 0.0, 0.0]
+[[box]]
+center = [-11.5, 5.2, -9.2]
+size = [1.6, 0.6, 1.0]
+mat = "cardboard"
+
+# ---- free-standing racking (z -7.2 .. -6.0) with open bays to fly through ----
+[[box]]
+center = [-13.0, 1.7, -7.15]
+size = [0.08, 3.4, 0.08]
+mat = "rack"
+repeat = [5, 3.0, 0.0, 0.0]
+[[box]]
+center = [-13.0, 1.7, -6.05]
+size = [0.08, 3.4, 0.08]
+mat = "rack"
+repeat = [5, 3.0, 0.0, 0.0]
+[[box]]
+center = [-7.0, 1.6, -6.6]
+size = [12.0, 0.1, 1.2]
+mat = "beam"
+repeat = [2, 0.0, 1.6, 0.0]
+# floor: bays 1 and 3 loaded (2 and 4 open)
+[[box]]
+center = [-11.5, 0.07, -6.6]
+size = [1.2, 0.14, 1.0]
+mat = "pallet"
+repeat = [2, 6.0, 0.0, 0.0]
+[[box]]
+center = [-11.5, 0.7, -6.6]
+size = [2.4, 1.1, 1.0]
+mat = "cardboard"
+repeat = [2, 6.0, 0.0, 0.0]
+# middle: bays 2 and 4 loaded (1 and 3 open)
+[[box]]
+center = [-8.5, 2.2, -6.6]
+size = [2.4, 1.1, 1.0]
+mat = "cardboard"
+repeat = [2, 6.0, 0.0, 0.0]
+
+# ---- mezzanine (x 8..15, z -10..-3, deck at 3.2 m) ----
+[[box]]
+min = [8.0, 3.0, -10.0]
+max = [15.0, 3.2, -3.0]
+mat = "mezz"
+[[cylinder]]
+base = [8.3, 0.0, -3.3]
+radius = 0.12
+height = 3.0
+mat = "yellow"
+repeat = [2, 3.3, 0.0, 0.0]
+[[cylinder]]
+base = [8.3, 0.0, -6.6]
+radius = 0.12
+height = 3.0
+mat = "yellow"
+repeat = [2, 3.3, 0.0, 0.0]
+# railing along the front edge and the stair side
+[[box]]
+center = [11.5, 4.2, -3.08]
+size = [7.0, 0.05, 0.05]
+mat = "yellow"
+repeat = [2, 0.0, -0.5, 0.0]
+[[box]]
+center = [8.0, 3.7, -3.08]
+size = [0.05, 1.0, 0.05]
+mat = "yellow"
+repeat = [8, 1.0, 0.0, 0.0]
+[[box]]
+center = [8.03, 4.2, -5.9]
+size = [0.05, 0.05, 5.6]
+mat = "yellow"
+repeat = [2, 0.0, -0.5, 0.0]
+[[box]]
+center = [8.03, 3.7, -6.5]
+size = [0.05, 1.0, 0.05]
+mat = "yellow"
+repeat = [4, 0.0, 0.0, -1.3]
+# open stairs up the back wall: floating treads you can thread between, plus two stringers
+[[box]]
+center = [2.25, 0.22, -9.4]
+size = [0.5, 0.06, 1.0]
+mat = "steel"
+repeat = [12, 0.5, 0.25, 0.0]
+[[box]]
+center = [5.0, 1.5, -9.92]
+size = [6.75, 0.2, 0.05]
+roll = 26.57
+mat = "steel"
+[[box]]
+center = [5.0, 1.5, -8.88]
+size = [6.75, 0.2, 0.05]
+roll = 26.57
+mat = "steel"
+# stock under the mezzanine
+[[box]]
+center = [13.5, 0.07, -8.5]
+size = [1.2, 0.14, 1.0]
+mat = "pallet"
+repeat = [2, 0.0, 0.0, 2.0]
+[[box]]
+center = [13.5, 0.6, -8.5]
+size = [1.2, 0.95, 1.0]
+mat = "cardboard"
+repeat = [2, 0.0, 0.0, 2.0]
+
+# ---- shipping containers, the top one sticking out ----
+[[box]]
+center = [-6.0, 1.3, 5.5]
+size = [6.06, 2.6, 2.44]
+mat = "cont_red"
+[[box]]
+center = [-4.5, 3.9, 5.5]
+size = [6.06, 2.6, 2.44]
+mat = "cont_blue"
+
+# barrels, one knocked over
+[[cylinder]]
+base = [-1.0, 0.0, 6.0]
+radius = 0.3
+height = 0.9
+mat = "barrel"
+[[cylinder]]
+base = [-0.3, 0.0, 6.5]
+radius = 0.3
+height = 0.9
+mat = "rusty"
+[[cylinder]]
+base = [-1.2, 0.0, 6.9]
+radius = 0.3
+height = 0.9
+mat = "barrel"
+[[cylinder]]
+base = [0.4, 0.3, 7.6]
+axis = "x"
+length = 0.9
+radius = 0.3
+mat = "barrel"
+
+# ---- scaffold tower (x 2..4, z 5..7, 6 m) ----
+[[cylinder]]
+base = [2.0, 0.0, 5.0]
+radius = 0.03
+height = 6.0
+mat = "scaffold"
+repeat = [2, 2.0, 0.0, 0.0]
+[[cylinder]]
+base = [2.0, 0.0, 7.0]
+radius = 0.03
+height = 6.0
+mat = "scaffold"
+repeat = [2, 2.0, 0.0, 0.0]
+[[cylinder]]
+base = [2.0, 2.0, 5.0]
+axis = "x"
+length = 2.0
+radius = 0.025
+mat = "scaffold"
+repeat = [3, 0.0, 2.0, 0.0]
+[[cylinder]]
+base = [2.0, 2.0, 7.0]
+axis = "x"
+length = 2.0
+radius = 0.025
+mat = "scaffold"
+repeat = [3, 0.0, 2.0, 0.0]
+[[cylinder]]
+base = [2.0, 2.0, 5.0]
+axis = "z"
+length = 2.0
+radius = 0.025
+mat = "scaffold"
+repeat = [2, 0.0, 4.0, 0.0]
+[[cylinder]]
+base = [4.0, 2.0, 5.0]
+axis = "z"
+length = 2.0
+radius = 0.025
+mat = "scaffold"
+repeat = [2, 0.0, 4.0, 0.0]
+[[box]]
+center = [3.0, 6.04, 6.0]
+size = [2.1, 0.06, 2.1]
+mat = "plank"
+
+# ---- debris: a fallen roof panel leaning on a concrete block ----
+[[box]]
+center = [3.4, 0.4, -1.0]
+size = [0.8, 0.8, 1.6]
+mat = "pillar"
+[[box]]
+center = [1.9, 0.5, -1.0]
+size = [3.0, 0.04, 2.2]
+roll = 17.0
+mat = "roof"
+
+# ---- course: 9 gates, one lap ~25 s ----
+[[gate]]
+center = [6.0, 1.0, 2.0]
+facing = "x"
+size = [1.0, 1.0]
+[[gate]]
+center = [0.0, 2.0, 0.0]
+facing = "x"
+shape = "hoop"
+size = [1.4, 1.4]
+[[gate]]
+center = [-8.5, 0.8, -6.6]   # open bottom bay of the free rack
+facing = "z"
+size = [2.6, 1.3]
+frame = "marker"
+[[gate]]
+center = [-3.0, 1.5, -7.9]   # down the aisle between the racks
+facing = "x"
+shape = "hoop"
+size = [0.9, 0.9]
+[[gate]]
+center = [8.0, 1.4, -8.0]    # in under the mezzanine
+facing = "x"
+size = [0.9, 0.9]
+[[gate]]
+center = [10.0, 1.3, -3.3]   # out between the mezzanine columns
+facing = "z"
+size = [2.9, 2.4]
+frame = "marker"
+[[gate]]
+center = [3.0, 3.0, 6.0]     # through the scaffold tower
+facing = "x"
+size = [1.8, 1.8]
+frame = "marker"
+[[gate]]
+center = [-10.5, 3.5, 5.5]   # dive gate past the containers
+facing = "y"
+shape = "hoop"
+size = [1.4, 1.4]
+[[gate]]
+center = [-8.0, 1.2, 2.5]
+facing = "x"
+shape = "hoop"
+size = [1.0, 1.0]

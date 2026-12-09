@@ -1,6 +1,7 @@
-//! Analog video pipeline: the FPV camera renders into a low-resolution 4:3 image (like a real
-//! analog camera), which a UI shader then distorts (fisheye) and degrades (grain, breakup driven by
-//! the simulated video link) while upscaling it to the window. Also handles the FPS cap.
+//! Video pipeline: the FPV camera renders into an image (4:3 for analog, 16:9 HD for digital),
+//! which a UI shader then distorts (fisheye) and degrades while upscaling it to the window:
+//! grain and snow for analog, compression blocks for digital, both driven by the simulated video
+//! link. Digital also stutters and freezes on a weak link. Also handles the FPS cap.
 
 use crate::config::Config;
 use crate::osd::{canvas, Link};
@@ -44,6 +45,10 @@ impl UiMaterial for AnalogMaterial {
 #[derive(Component)]
 struct VideoNode;
 
+/// Digital lens: how fisheye it is (1 = equidistant fisheye, 0 = rectilinear). Must match the
+/// shader's `DIGITAL_LENS_MIX`.
+pub const DIGITAL_LENS_MIX: f32 = 0.5;
+
 /// Lens setup shared with the camera: rectilinear render FOV and the fisheye remap parameters.
 pub struct Lens {
     /// Vertical FOV (rad) of the rectilinear render.
@@ -53,16 +58,33 @@ pub struct Lens {
 }
 
 pub fn lens_for(cfg: &Config, line_of_sight: bool) -> Lens {
+    let aspect = cfg.video.aspect();
     if line_of_sight {
-        return Lens { render_vfov: 50f32.to_radians(), corner_angle: 0.0 };
+        return Lens { render_vfov: if cfg.video.digital() { 40f32 } else { 50f32 }.to_radians(), corner_angle: 0.0 };
     }
     let half_h = (cfg.camera.fov * 0.5).to_radians();
+    // Edge positions as a fraction of the corner radius (4:3: 0.8 and 0.6).
+    let diag = (1.0 + aspect * aspect).sqrt();
+    let (ex, ey) = (aspect / diag, 1.0 / diag);
+    if cfg.video.digital() && cfg.video.fisheye {
+        // HD action-cam lens: between rectilinear and fisheye (r ~ a*angle + (1-a)*tan(angle)):
+        // wide, straight-ish in the middle, bending towards the edges. Find the corner angle that
+        // puts the configured horizontal FOV at the horizontal edge.
+        let g = |t: f32| DIGITAL_LENS_MIX * t + (1.0 - DIGITAL_LENS_MIX) * t.tan();
+        let (mut lo, mut hi) = (half_h, 80f32.to_radians());
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if g(half_h) > ex * g(mid) { lo = mid } else { hi = mid }
+        }
+        let corner = 0.5 * (lo + hi);
+        return Lens { render_vfov: 2.0 * (corner.tan() * ey).atan(), corner_angle: corner };
+    }
     if cfg.video.fisheye {
-        // Equidistant: horizontal edge sits at radius 0.8 of the 4:3 corner.
-        let corner = (half_h / 0.8).min(82f32.to_radians());
-        Lens { render_vfov: 2.0 * (corner.tan() * 0.6).atan(), corner_angle: corner }
+        // Equidistant: angle grows linearly with the radius; the horizontal edge sits at `ex`.
+        let corner = (half_h / ex).min(82f32.to_radians());
+        Lens { render_vfov: 2.0 * (corner.tan() * ey).atan(), corner_angle: corner }
     } else {
-        Lens { render_vfov: 2.0 * (half_h.min(85f32.to_radians()).tan() * 0.75).atan(), corner_angle: 0.0 }
+        Lens { render_vfov: 2.0 * (half_h.min(85f32.to_radians()).tan() / aspect).atan(), corner_angle: 0.0 }
     }
 }
 
@@ -80,10 +102,7 @@ impl Plugin for VideoPlugin {
             .add(Shader::from_wgsl(include_str!("shaders/analog.wgsl"), "fpv_sim/analog.wgsl"));
         let _ = SHADER.set(shader);
 
-        let (w, h) = {
-            let cfg = app.world().resource::<Config>();
-            (cfg.video.width.clamp(160, 3840), cfg.video.height.clamp(120, 2160))
-        };
+        let (w, h) = app.world().resource::<Config>().video.target_size();
         let target = app
             .world_mut()
             .resource_mut::<Assets<Image>>()
@@ -92,7 +111,8 @@ impl Plugin for VideoPlugin {
             .init_resource::<LineOfSight>()
             .add_plugins(UiMaterialPlugin::<AnalogMaterial>::default())
             .add_systems(Startup, setup)
-            .add_systems(Update, update_video)
+            .init_resource::<Freeze>()
+            .add_systems(Update, (update_video, digital_freeze, digital_resolution, digital_camera))
             .add_systems(Last, fps_cap);
     }
 }
@@ -120,8 +140,7 @@ fn update_video(
 ) {
     let Ok(window) = window.single() else { return };
     let Ok((mut n, handle)) = node.single_mut() else { return };
-    let (origin, cell) = canvas(window);
-    let size = cell * Vec2::new(30.0, 16.0);
+    let (origin, size) = canvas(window, cfg.video.aspect());
     if n.left != px(origin.x) || n.width != px(size.x) || n.height != px(size.y) {
         n.left = px(origin.x);
         n.top = px(origin.y);
@@ -133,9 +152,11 @@ fn update_video(
     if let Some(mut m) = materials.get_mut(&handle.0) {
         let tan_c = if lens.corner_angle > 0.0 { lens.corner_angle.tan() } else { 0.0 };
         let quality = if los.0 { 1.0 } else { link.video_quality };
+        // 0 = clean, 1 = analog, 2 = digital
+        let mode = if los.0 { 0.0 } else if cfg.video.digital() { 2.0 } else if cfg.video.analog { 1.0 } else { 0.0 };
         m.params = AnalogParams {
             a: Vec4::new(time.elapsed_secs_wrapped(), quality, cfg.video.grain, tan_c),
-            b: Vec4::new(lens.corner_angle, sag, if cfg.video.analog && !los.0 { 1.0 } else { 0.0 }, 0.0),
+            b: Vec4::new(lens.corner_angle, sag, mode, cfg.video.aspect()),
         };
     }
 }
@@ -160,4 +181,154 @@ fn fps_cap(cfg: Res<Config>, mut last: Local<Option<std::time::Instant>>) {
         }
     }
     *last = Some(std::time::Instant::now());
+}
+
+/// Digital link stutter: on a weak signal the goggles show the last good frame for a moment
+/// (we stop rendering the FPV camera, so its image holds), and freeze completely when it's lost.
+#[derive(Resource, Default)]
+struct Freeze {
+    until: f32,
+    rng: u32,
+}
+
+fn digital_freeze(
+    time: Res<Time<Real>>,
+    cfg: Res<Config>,
+    link: Res<Link>,
+    los: Res<LineOfSight>,
+    tour: Option<Res<crate::tour::TourArgs>>,
+    mut freeze: ResMut<Freeze>,
+    mut cam: Query<&mut Camera, With<crate::hud::FpvCamera>>,
+) {
+    if tour.is_some() {
+        return; // the tour records with its own camera
+    }
+    let now = time.elapsed_secs();
+    let q = link.video_quality;
+    let mut frozen = false;
+    if cfg.video.digital() && !los.0 {
+        if q < 0.04 {
+            frozen = true; // signal lost: last frame stays up
+        } else if now < freeze.until {
+            frozen = true;
+        } else if q < 0.45 {
+            // xorshift for the stutter dice
+            freeze.rng ^= freeze.rng << 13;
+            freeze.rng ^= freeze.rng >> 17;
+            freeze.rng ^= freeze.rng << 5;
+            if freeze.rng == 0 {
+                freeze.rng = 0x9E37_79B9;
+            }
+            let roll = (freeze.rng % 10_000) as f32 / 10_000.0;
+            let bad = (0.45 - q) / 0.45;
+            // chance per second of a hitch, scaled to this frame
+            if roll < bad * bad * 6.0 * time.delta_secs() {
+                freeze.until = now + 0.06 + 0.35 * bad * roll.fract().max(0.3);
+                frozen = true;
+            }
+        }
+    }
+    for mut c in &mut cam {
+        if c.is_active == frozen {
+            c.is_active = !frozen;
+        }
+    }
+}
+
+/// Digital: render at the window's real resolution times `digital_scale` (so the HD picture is
+/// never upscaled), following window resizes.
+fn digital_resolution(
+    time: Res<Time<Real>>,
+    cfg: Res<Config>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    target: Res<VideoTarget>,
+    mut images: ResMut<Assets<Image>>,
+    mut pending: Local<Option<(UVec2, f32)>>,
+) {
+    if !cfg.video.digital() {
+        *pending = None;
+        return;
+    }
+    let Ok(window) = window.single() else { return };
+    let (_, size) = canvas(window, cfg.video.aspect());
+    let px = size * window.scale_factor() * cfg.video.digital_scale.clamp(0.5, 2.0);
+    // at most 4K-ish worth of pixels
+    let k = (8.3e6 / (px.x * px.y)).sqrt().min(1.0);
+    let want = UVec2::new(((px.x * k / 2.0).round() as u32 * 2).clamp(320, 3840), ((px.y * k / 2.0).round() as u32 * 2).clamp(180, 2160));
+    let Some(img) = images.get(&target.0) else { return };
+    let have = UVec2::new(img.width(), img.height());
+    if have == want {
+        *pending = None;
+        return;
+    }
+    // wait until the window has stopped changing size
+    let now = time.elapsed_secs();
+    match *pending {
+        Some((w, since)) if w == want && now - since > 0.25 => {
+            if let Some(mut img) = images.get_mut(&target.0) {
+                img.resize(bevy::render::render_resource::Extent3d { width: want.x, height: want.y, depth_or_array_layers: 1 });
+                info!("digital video: rendering at {}x{}", want.x, want.y);
+            }
+            *pending = None;
+        }
+        Some((w, _)) if w == want => {}
+        _ => *pending = Some((want, now)),
+    }
+}
+
+/// Marks the FPV camera as set up for digital.
+#[derive(Component)]
+struct DigitalCam;
+
+/// Digital: the camera pipeline of an HD FPV camera. HDR, a touch of bloom on highlights, light
+/// sharpening, the punchy default colour, and motion blur from the shutter. Analog cameras get
+/// none of it.
+#[allow(clippy::type_complexity)]
+fn digital_camera(
+    mut commands: Commands,
+    cfg: Res<Config>,
+    outdoor: Res<crate::terrain::Outdoor>,
+    mut applied: Local<Option<(f32, bool)>>,
+    cams: Query<(Entity, Has<DigitalCam>, Has<bevy::camera::Hdr>), With<crate::hud::FpvCamera>>,
+) {
+    use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
+    use bevy::post_process::bloom::Bloom;
+    use bevy::post_process::motion_blur::MotionBlur;
+    use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
+    let base = outdoor.atmosphere.as_ref().map_or(bevy::camera::Exposure::default().ev100, |a| a.exposure);
+    let want = cfg.video.digital();
+    for (e, has_ae, has_hdr) in &cams {
+        if want {
+            if has_ae && has_hdr && *applied == Some((base, cfg.video.motion_blur)) {
+                continue;
+            }
+            let section = ColorGradingSection { saturation: 1.0, contrast: 1.06, gamma: 1.0, gain: 1.0, lift: 0.0 };
+            commands.entity(e).insert((
+                bevy::camera::Hdr,
+                bevy::camera::Exposure { ev100: base },
+                DigitalCam,
+                Bloom { intensity: 0.05, ..Bloom::NATURAL },
+                ContrastAdaptiveSharpening { enabled: true, sharpening_strength: 0.3, denoise: false },
+                ColorGrading {
+                    global: ColorGradingGlobal { post_saturation: 1.12, ..default() },
+                    shadows: section,
+                    midtones: section,
+                    highlights: section,
+                },
+            ));
+            if cfg.video.motion_blur {
+                commands.entity(e).insert(MotionBlur { shutter_angle: 0.35, samples: 2 });
+            } else {
+                commands.entity(e).remove::<MotionBlur>();
+            }
+            *applied = Some((base, cfg.video.motion_blur));
+        } else if has_ae {
+            let mut ec = commands.entity(e);
+            ec.remove::<(DigitalCam, Bloom, ContrastAdaptiveSharpening, MotionBlur)>().insert(ColorGrading::default());
+            if outdoor.atmosphere.is_none() {
+                ec.remove::<bevy::camera::Hdr>();
+            }
+            *applied = None;
+        }
+    }
 }

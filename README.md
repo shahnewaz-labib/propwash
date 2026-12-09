@@ -97,6 +97,11 @@ Other keys:
   - Betaflight's own artificial-horizon algorithm.
   - Warnings (ARMED, LOW BATTERY, LAND NOW, THROTTLE, ANGLE, CRASH FLIP) and the post-flight
     stats screen.
+  - Altitude above the launch point and, with GPS (the plane, or any outdoor map), INAV-style
+    nav data: ground speed (GS), airspeed (AS, plane only), vertical speed, distance home with
+    an arrow pointing to it, heading, and trip distance. The stats screen adds max distance and
+    trip. Each is an OSD element (`ground_speed`, `air_speed`, `vario`, `home`, `heading`,
+    `trip`) you can move or hide in `[osd.elements]`.
 - **Radio link:** RSSI and LQ from the same distance-and-walls model.
 - **Motor sound:** synthesized live from each motor's RPM. Each motor has a 3-blade buzz and a
   6-pole-pair motor whine, with flight-controller RPM jitter that makes the warble. On top of

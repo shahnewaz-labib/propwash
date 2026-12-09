@@ -74,6 +74,12 @@ mod sym {
     pub const FLY_M: u8 = 0x9C;
     pub const SPEED: u8 = 0x70;
     pub const KPH: u8 = 0x9E;
+    pub const KM: u8 = 0x7D;
+    pub const HOME: u8 = 0x11;
+    /// 16 direction arrows: 0x60 points down, 0x64 right, 0x68 up, 0x6C left.
+    pub const ARROW_SOUTH: u8 = 0x60;
+    pub const SMALL_UP: u8 = 0x75;
+    pub const SMALL_DOWN: u8 = 0x76;
 }
 
 /// Glyph pixels: 0 = black, 1 = white, 2 = transparent.
@@ -152,6 +158,9 @@ struct OsdState {
     last_grid: Vec<u8>,
     layout: Option<Layout>,
     last_draw: f32,
+    /// Distance flown since arming (m), and where it was last measured.
+    trip: f32,
+    last_pos: Option<Vec3>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -163,6 +172,7 @@ struct FlightStats {
     max_speed: f32,
     min_voltage: f32,
     max_alt: f32,
+    max_dist: f32,
     mah: f32,
     crashes: u32,
 }
@@ -246,7 +256,7 @@ fn update_link(cfg: Res<Config>, q: Res<QuadState>, colliders: Res<Colliders>, m
     link.lq = (100.0 - (10.0 - margin).max(0.0) * 8.0).clamp(0.0, 100.0) as u32;
 }
 
-fn track_flight(time: Res<Time>, cfg: Res<Config>, q: Res<QuadState>, sticks: Res<Sticks>, mut st: ResMut<OsdState>) {
+fn track_flight(time: Res<Time>, cfg: Res<Config>, q: Res<QuadState>, sticks: Res<Sticks>, map: Res<MapInfo>, mut st: ResMut<OsdState>) {
     let now = time.elapsed_secs();
     if sticks.reset {
         // New battery: reset on-timer and drop the stats screen.
@@ -255,6 +265,8 @@ fn track_flight(time: Res<Time>, cfg: Res<Config>, q: Res<QuadState>, sticks: Re
     }
     if q.armed && !st.was_armed {
         st.armed_at = now;
+        st.trip = 0.0;
+        st.last_pos = None;
         st.show_stats = false;
         st.stats = FlightStats {
             start_fly: q.flight_time,
@@ -265,11 +277,17 @@ fn track_flight(time: Res<Time>, cfg: Res<Config>, q: Res<QuadState>, sticks: Re
         };
     }
     if q.armed {
+        let st = &mut *st;
         let s = &mut st.stats;
         s.fly_time = q.flight_time - s.start_fly;
         s.max_speed = s.max_speed.max(q.vel.length());
         s.min_voltage = s.min_voltage.min(q.voltage);
-        s.max_alt = s.max_alt.max(q.pos.y - cfg.quad.radius);
+        s.max_alt = s.max_alt.max(q.pos.y - map.spawn.y - cfg.quad.radius);
+        s.max_dist = s.max_dist.max((q.pos - map.spawn).with_y(0.0).length());
+        if let Some(prev) = st.last_pos {
+            st.trip += (q.pos - prev).length().min(50.0);
+        }
+        st.last_pos = Some(q.pos);
         s.mah = q.mah_used - s.start_mah;
         s.crashes = q.crashes - s.start_crashes;
     }
@@ -294,6 +312,12 @@ impl Grid {
             self.put(x + i as i32, y, c.to_ascii_uppercase());
         }
     }
+    /// Text that already holds glyph codes in the letter range (arrows): no case folding.
+    fn raw(&mut self, x: i32, y: i32, s: &[u8]) {
+        for (i, &c) in s.iter().enumerate() {
+            self.put(x + i as i32, y, c);
+        }
+    }
     fn centered(&mut self, y: i32, s: &[u8]) {
         self.text((self.1.cols as i32 - s.len() as i32) / 2, y, s);
     }
@@ -305,6 +329,23 @@ fn mmss(t: f32) -> String {
 }
 
 /// `[symbol] + text` as OSD bytes.
+/// "1234M" below a kilometre, "1.23KM" above (with the font's unit glyphs).
+fn dist_glyphs(m: f32) -> Vec<u8> {
+    if m < 1000.0 {
+        let mut v = format!("{:>3.0}", m).into_bytes();
+        v.push(sym::M);
+        v
+    } else {
+        let mut v = if m < 10_000.0 { format!("{:.2}", m / 1000.0) } else { format!("{:.1}", m / 1000.0) }.into_bytes();
+        v.push(sym::KM);
+        v
+    }
+}
+
+fn fmt_dist(m: f32) -> String {
+    if m < 1000.0 { format!("{m:.0}M") } else { format!("{:.2}KM", m / 1000.0) }
+}
+
 fn with_sym(s: u8, text: &str) -> Vec<u8> {
     let mut v = vec![s];
     v.extend_from_slice(text.as_bytes());
@@ -322,6 +363,8 @@ fn draw_osd(
     link: Res<Link>,
     font: Res<Font>,
     image: Res<OsdImage>,
+    map: Res<MapInfo>,
+    outdoor: Res<crate::terrain::Outdoor>,
     mut st: ResMut<OsdState>,
     mut images: ResMut<Assets<Image>>,
 ) {
@@ -343,6 +386,8 @@ fn draw_osd(
             format!("MIN BATTERY  : {:.2}V", s.min_voltage * cfg.quad.cells.max(1) as f32),
             format!("USED MAH     : {:.0}", s.mah),
             format!("MAX ALTITUDE : {:.1}M", s.max_alt),
+            format!("MAX DISTANCE : {}", fmt_dist(s.max_dist)),
+            format!("TRIP         : {}", fmt_dist(st.trip)),
             format!("CRASHES      : {}", s.crashes),
             format!("BEST LAP     : {}", fmt_lap(race.best_lap)),
         ];
@@ -394,9 +439,53 @@ fn draw_osd(
             g.text(x, y, &with_sym(sym::THR, &format!("{:>3.0}", sticks.throttle * 100.0)));
         }
         if let Some((x, y)) = el("altitude") {
-            let mut v = with_sym(sym::ALTITUDE, &format!("{:.1}", q.pos.y - cfg.quad.radius));
+            // above the launch point, like a flight controller's baro altitude
+            let mut v = with_sym(sym::ALTITUDE, &format!("{:.1}", q.pos.y - map.spawn.y - cfg.quad.radius));
             v.push(sym::M);
             g.text(x, y, &v);
+        }
+        // GPS items (a plane or an outdoor map: a whoop indoors has no GPS); airspeed needs a pitot
+        let gps = cfg.quad.wing.is_some() || outdoor.terrain.is_some();
+        let el_gps = |name: &str| el(name).filter(|_| gps);
+        let speed_text = |label: &str, v: f32| {
+            let mut t = format!("{label}{:>3.0}", v * 3.6).into_bytes();
+            t.push(sym::KPH);
+            t
+        };
+        if let Some((x, y)) = el_gps("ground_speed") {
+            g.text(x, y, &speed_text("GS", Vec2::new(q.vel.x, q.vel.z).length()));
+        }
+        if let Some((x, y)) = el("air_speed").filter(|_| cfg.quad.wing.is_some()) {
+            g.text(x, y, &speed_text("AS", q.airspeed));
+        }
+        if let Some((x, y)) = el_gps("vario") {
+            let vs = q.vel.y;
+            let mut t = vec![if vs >= 0.0 { sym::SMALL_UP } else { sym::SMALL_DOWN }];
+            t.extend_from_slice(format!("{:.1}M/S", vs.abs()).as_bytes());
+            g.raw(x, y, &t);
+        }
+        // heading (compass degrees, 0 = north = -Z) and the way home
+        let fwd = q.rot * Vec3::NEG_Z;
+        let heading = fwd.x.atan2(-fwd.z).to_degrees().rem_euclid(360.0);
+        if let Some((x, y)) = el_gps("heading") {
+            g.text(x, y, format!("HDG {:03.0}", heading.round() % 360.0).as_bytes());
+        }
+        if let Some((x, y)) = el_gps("home") {
+            let to = (map.spawn - q.pos).with_y(0.0);
+            let dist = to.length();
+            let bearing = to.x.atan2(-to.z).to_degrees();
+            let rel = (bearing - heading).rem_euclid(360.0);
+            let arrow = sym::ARROW_SOUTH + ((8 - (rel / 22.5).round() as i32).rem_euclid(16)) as u8;
+            let mut t = vec![sym::HOME];
+            t.extend_from_slice(&dist_glyphs(dist));
+            t.push(b' ');
+            t.push(if dist < 5.0 { b' ' } else { arrow });
+            g.raw(x, y, &t);
+        }
+        if let Some((x, y)) = el_gps("trip") {
+            let mut t = b"TR".to_vec();
+            t.extend_from_slice(&dist_glyphs(st.trip));
+            g.raw(x, y, &t);
         }
         if let Some((x, y)) = el("speed") {
             let mut v = with_sym(sym::SPEED, &format!("{:>3.0}", q.vel.length() * 3.6));

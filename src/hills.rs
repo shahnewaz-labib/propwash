@@ -1680,7 +1680,7 @@ impl Hills {
         let n1 = fbm(p / 900.0, 4, s + 100) * 0.5 + 0.5;
         let n2 = fbm(p / 220.0, 3, s + 101) * 0.5 + 0.5;
         let north = smoothstep(-0.02, 0.12, g.y); // ground rising to the south: a north face
-        let woods = smoothstep(0.58, 0.7, n1 + 0.25 * north + 0.1 * smoothstep(0.08, 0.25, slope) - 0.1 * (1.0 - smoothstep(200.0, 600.0, sd)));
+        let woods = smoothstep(0.63, 0.74, n1 + 0.25 * north + 0.1 * smoothstep(0.08, 0.25, slope) - 0.1 * (1.0 - smoothstep(200.0, 600.0, sd)));
         let river = self.river_at(p);
         let gravel = river.as_ref().map_or(0.0, |r| 1.0 - smoothstep(r.gravel * 0.5 - 6.0, r.gravel * 0.5 + 6.0, r.dist));
         let shore = 1.0 - smoothstep(4.0, 14.0, sd.abs());

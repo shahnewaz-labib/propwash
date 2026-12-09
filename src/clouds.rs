@@ -570,6 +570,7 @@ fn update_clouds(
     }
     // the sunlight reaching the clouds has crossed the atmosphere (as Bevy's sky does for the
     // ground): Rayleigh and haze extinction along the air mass for the sun's height
+    let sun_lux0 = sun_lux;
     let sun_lux = sun_lux * sun_transmittance(sun_dir.y, camp.y.max(0.0));
     let u = &mut state.uniform;
     let tsec = time.elapsed_secs();
@@ -579,7 +580,9 @@ fn update_clouds(
     // sky light: a fraction of the sunlight scattered by the air, blue by day, warmer and much
     // weaker with a low sun
     let lum = sun_lux.dot(Vec3::new(0.2126, 0.7152, 0.0722)).max(1.0);
-    let sky = lum * (0.024 + 0.06 * elev.max(0.0).sqrt()) * def.ambient;
+    // (from the sunlight above the atmosphere: the sky stays bright while the sun reddens)
+    let lum0 = (sun_lux0).dot(Vec3::new(0.2126, 0.7152, 0.0722)).max(1.0);
+    let sky = (lum * (0.024 + 0.06 * elev.max(0.0).sqrt())).max(lum0 * 0.022) * def.ambient;
     let tint = Vec3::from(def.ambient_color);
     let warm = sun_lux / lum;
     let amb_col = tint.lerp(tint * 0.6 + warm * 0.4, (1.0 - elev * 4.0).clamp(0.0, 1.0));

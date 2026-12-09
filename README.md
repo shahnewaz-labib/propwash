@@ -12,6 +12,7 @@ cargo run --release -- --map maps/garage.toml # fly a map without changing the c
 cargo run --release -- --tour garage.mp4 --map maps/garage.toml   # render a fly-through video
 cargo run --release -- --still 0,25,-80,180,-6 shot.png --map maps/coast.toml  # one frame from x,y,z,yaw,pitch
 cargo run --release -- --map maps/hills.toml  # 20 km of Black Sea coast and hills (made for the plane)
+cargo run --release -- --map maps/javakheti.toml  # sunset over a cloud deck on a volcanic plateau
 ```
 
 ## Main menu
@@ -158,7 +159,7 @@ It imports from the active rate profile:
 
 ## Maps
 
-Seven maps come with it (pick one in the Esc menu):
+Eleven maps come with it (pick one in the Esc menu):
 
 | Map | |
 |---|---|
@@ -169,11 +170,15 @@ Seven maps come with it (pick one in the Esc menu):
 | Bando Warehouse | 30 × 20 m: open racking bays, mezzanine with open stairs, scaffold tower, containers |
 | Backyard | Outdoor with sun and sky: trampoline, swing set, a shed to fly straight through |
 | Ocean Shore | A sandy bay with a pier, sea stacks, dunes and a snow-capped mountain range behind: real sky, sun shadows and an ocean with waves and surf |
+| Black Sea Hills | 20 km of coast for the plane: pebble beach, town, forested foothills with villages, river valleys, a motorway on viaducts |
+| Kobuleti Beach | A long pebble beach and a flat calm sea; a resort sea front with a stepped seawall, a promenade under stone pines, hotel towers and cranes; cirrus overhead |
+| Cumulus Hills | Volumetric cumulus over the foothills and a cloud bank on the mountain ridge to fly into and over |
+| Javakheti Sunset | A volcanic plateau with a lake: climb through a stratocumulus deck and surf its golden tops as the sun goes down |
 
 Maps are TOML files in `maps/`. They're made of boxes (optionally rotated, for ramps and
 leaning planks) and cylinders, with 13 procedural textures, lamps or a sun, and square, round
-and dive gates. A map can also have procedural terrain (a coastline with mountains) and an
-ocean, with a physically based sky. Saving a map file while the sim is running rebuilds it in about a second.
+and dive gates. A map can also have procedural terrain (a coastline with mountains, or a
+volcanic plateau with a lake), an ocean, volumetric clouds and a physically based sky. Saving a map file while the sim is running rebuilds it in about a second.
 The full format is in [`maps/README.md`](maps/README.md).
 
 **Tour videos:** `--tour out.mp4` renders a smooth fly-through of the map's course and exits:

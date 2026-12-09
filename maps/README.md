@@ -10,6 +10,9 @@
 | `backyard.toml` | Outdoor, with sun and sky: trampoline, swing set, a shed to fly through, trees |
 | `coast.toml` | Ocean shore: a bay with a pier, sea stacks and dunes, mountains behind; terrain, ocean and a physically based sky |
 | `hills.toml` | Black Sea Hills: 20 km of coast for the plane: pebble beach and town, forested foothills with villages and tea terraces, river valleys, a motorway on viaducts, hazy mountains |
+| `kobuleti.toml` | Kobuleti Beach: a long straight pebble beach and a calm sea; a resort sea front (stepped seawall, promenade with stone pines and a cycle lane, hotel towers, cranes), a river mouth with an excavator, cirrus overhead |
+| `cumulus.toml` | Cumulus Hills: the Black Sea Hills with volumetric cumulus over the foothills and a cloud bank on the ridge; launch by the river under the motorway viaduct |
+| `javakheti.toml` | Javakheti Sunset: a volcanic plateau 2 km up with a lake, golden steppe and pine woods; a broken stratocumulus deck to climb through and surf at sunset, the sun going down as you fly |
 
 Pick one in the Esc menu (**Map**) or set `map = "maps/garage.toml"` in `fpv-sim.toml`.
 
@@ -46,6 +49,7 @@ elevation = 50.0          # degrees above the horizon
 azimuth = 200.0           # direction of the sun: 0 = -Z, 90 = +X
 illuminance = 3000.0
 color = [1.0, 0.96, 0.88]
+descend = 0.0             # degrees a minute it sinks while you fly (0.18 = sunset in an hour)
 ```
 
 ### Materials
@@ -200,7 +204,73 @@ sky_light = 3.0           # sky light multiplier (stands in for bounce light)
 ```
 
 A hills map picks its own launch hill (a grassy top near a road, with pampas grass and a parked
-car): `spawn` and `pilot` are offsets from it.
+car): `spawn` and `pilot` are offsets from it. More options:
+
+```toml
+[terrain]
+sea_state = 1.0           # waves and surf: 1 = a moderate swell, 0.35 = flat calm
+seabed = [0.5, 0.43, 0.3] # sea bed colour through shallow water (grey for pebbles)
+
+[terrain.hills]
+launch = ""               # "" = a hilltop, "viaduct" = the meadow by the river under the
+                          # motorway viaduct, "beach" = on the beach up from the river mouth
+beach_width = 45          # the pebble beach (m)
+coast_wiggle = 100        # how much the coastline wanders (%)
+shore_slope = 7           # how fast the sea bed drops (cm per m): pebble beaches shelve steeply
+snow_line = 2500          # where snow starts on the mountains (m)
+resort = false            # the town is a seaside resort: stepped seawall, promenade with stone
+                          # pines and a cycle lane, hotel towers (some going up, with cranes) along
+                          # the sea boulevard, a pine park; an excavator at the river mouth and a
+                          # fishing boat offshore
+conifers = 10             # share of conifers among the trees (%)
+dry = 0                   # how dry and golden the grass is (%)
+
+# a high volcanic plateau with a lake instead of a coast
+landform = "plateau"
+plateau_height = 2000     # the lake's surface (the land rolls a little above it)
+lake = [0, 0, 5200, 1900] # lake centre x, z, half length (north-south), half width
+cones = 6                 # worn volcanic cones around it
+```
+
+On a plateau there's no sea or town: a road runs round the lake, villages sit along the roads,
+and the launch is a hill east of the lake.
+
+### Clouds
+
+Volumetric clouds in up to three layers, ray marched against the scene so you can fly into,
+through and above them. They drift with the wind, light up with the sun (silver linings,
+golden at sunset, dark bases) and cast shadows on the ground (that needs a GPU with texture
+binding arrays; without it the clouds still render, unshadowed).
+
+```toml
+[clouds]
+wind = [3.0, 1.0]         # m/s, x = east, y = south (+Z)
+visibility = 60000.0      # how far you can see a cloud through the haze
+ambient = 1.0             # sky light on the clouds, and its tint
+ambient_color = [0.55, 0.7, 1.0]
+shadows = true
+
+[[clouds.layer]]
+kind = "cumulus"          # cumulus, stratocumulus, altocumulus, stratus, altostratus, cirrus
+base = 1500.0             # cloud base and the highest tops (m above sea level)
+top = 3500.0
+coverage = 0.35           # share of the sky, and how much it varies in patches this big (m)
+variation = 0.3
+patch_size = 9000.0
+density = 1.0             # optical thickness relative to the kind's usual
+scale = 1.0               # size of the individual clouds relative to the kind's usual
+over_mountains = 0.0      # extra coverage (and taller towers) where the ground is high,
+mountain_height = 1500.0  # reaching full strength at this height
+front_point = [0.0, 0.0]  # optional: the layer ends in a front through this point (x, z),
+front_dir = 0.0           # existing on the side this compass bearing points to,
+front_width = 2000.0      # fading out over this distance
+seed = 1
+```
+
+Clouds cost a few milliseconds a frame (they're marched at half resolution and accumulated over
+frames). With `[atmosphere] auto_exposure = 2.0` the camera meters the scene like a real one,
+up to that many stops either side of `exposure`: handy at sunset, with bright cloud tops and a
+dark ground.
 
 On terrain maps, the spawn height and the pilot's height are measured above the ground. Add
 `agl = true` to a box, cylinder or gate to measure its heights above the ground under it

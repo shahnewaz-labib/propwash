@@ -31,6 +31,7 @@ snow_line = 4200
 [atmosphere]
 exposure = 13.6
 auto_exposure = 2.0
+exposure_bias = 1.5
 shadow_distance = 1100.0
 first_cascade = 25.0
 haze = 1.4
@@ -65,16 +66,16 @@ front_dir = 10.0
 front_width = 3000.0
 seed = 3
 
-# altostratus above, thinning out to the west where the sun gets under it
+# altostratus above, off to the east, so the sun can get under it
 [[clouds.layer]]
 kind = "altostratus"
 base = 4500.0
 top = 4900.0
-coverage = 0.5
+coverage = 0.42
 variation = 0.35
 patch_size = 15000.0
-density = 0.25
-front_point = [-4000.0, 0.0]
+density = 0.22
+front_point = [6000.0, 0.0]
 front_dir = 80.0
 front_width = 6000.0
 seed = 8

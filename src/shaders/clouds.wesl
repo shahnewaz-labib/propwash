@@ -97,8 +97,8 @@ fn profile(kind: f32, h: f32, top: f32) -> f32 {
         return smoothstep(0.0, 0.25, h) * (1.0 - smoothstep(0.5, 1.0, h));
     } else if kind < 1.5 {
         // stratocumulus: a deck with lumpy, mostly flat tops
-        let t = mix(0.6, 1.0, top);
-        return smoothstep(0.0, 0.2, h) * (1.0 - smoothstep(t * 0.45, t, h));
+        let t = mix(0.45, 1.0, top);
+        return smoothstep(0.0, 0.2, h) * (1.0 - smoothstep(t * 0.5, t, h));
     }
     // cumulus: flat bases, towers
     let t = clamp(top, 0.18, 1.0);
@@ -135,7 +135,12 @@ fn density_lod(p: vec3<f32>, li: u32, h: f32, detail: bool, lod: f32) -> f32 {
         q = vec3<f32>(along / st.x, q.y, across);
     }
     let n = textureSampleLevel(shape_t, repeat_s, q, 0.0);
-    let prof = profile(b.x, h + select(0.0, -0.05 + 0.1 * (1.0 + lod), lod < 0.0), w.a);
+    // stratocumulus: each cell domes up on its own (billowy tops with hollows between)
+    var top = w.a;
+    if b.x > 0.5 && b.x < 1.5 {
+        top = clamp(top * 0.6 + n.b * 0.75 - 0.15, 0.0, 1.0);
+    }
+    let prof = profile(b.x, h + select(0.0, -0.05 + 0.1 * (1.0 + lod), lod < 0.0), top);
     if prof <= 0.0 {
         return 0.0;
     }

@@ -107,13 +107,15 @@ pub struct AtmosphereDef {
     /// Sky (ambient) light multiplier: >1 stands in for light bounced off the ground and haze.
     pub sky_light: f32,
     /// Let the camera adjust its exposure like a real one (0 = fixed at `exposure`; otherwise
-    /// how many stops either way it may go).
+    /// how many stops either way it may go), metering a little brighter than mid grey by
+    /// `exposure_bias` stops.
     pub auto_exposure: f32,
+    pub exposure_bias: f32,
 }
 
 impl Default for AtmosphereDef {
     fn default() -> Self {
-        Self { exposure: 13.5, shadow_distance: 350.0, first_cascade: 4.0, haze: 1.0, visibility: 30_000.0, sky_light: 1.0, auto_exposure: 0.0 }
+        Self { exposure: 13.5, shadow_distance: 350.0, first_cascade: 4.0, haze: 1.0, visibility: 30_000.0, sky_light: 1.0, auto_exposure: 0.0, exposure_bias: 0.0 }
     }
 }
 
@@ -831,14 +833,15 @@ fn apply_sky_to_cameras(
                     // meter towards a mid grey (the scene's average log luminance at -2.3, about
                     // what the fixed exposures are tuned for), correcting at most this many stops
                     use bevy::post_process::auto_exposure::{AutoExposure, AutoExposureCompensationCurve};
+                    let mid = -2.3 + a.exposure_bias;
                     let h = curve
                         .get_or_insert_with(|| {
-                            let flat = bevy::curve::cubic_splines::LinearSpline::new([Vec2::new(-12.0, -2.3), Vec2::new(8.0, -2.3)]);
+                            let flat = bevy::curve::cubic_splines::LinearSpline::new([Vec2::new(-12.0, mid), Vec2::new(8.0, mid)]);
                             curves.add(AutoExposureCompensationCurve::from_curve(flat).unwrap_or_default())
                         })
                         .clone();
                     commands.entity(e).insert(AutoExposure {
-                        range: (-2.3 - a.auto_exposure)..=(-2.3 + a.auto_exposure),
+                        range: (mid - a.auto_exposure)..=(mid + a.auto_exposure),
                         filter: 0.15..=0.92,
                         speed_brighten: 1.2,
                         speed_darken: 1.6,

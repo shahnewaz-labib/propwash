@@ -1,0 +1,1218 @@
+//! Drawing the "hills" terrain: a streamed quadtree of terrain chunks (2.5 m triangles under the
+//! camera, kilometres at the horizon), the land shader, roads and viaducts, the river, houses,
+//! 3D trees near the camera and the launch site.
+
+use crate::hills::{Hills, House, RoadKind};
+use crate::terrain::{hash, perlin};
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::light::NotShadowCaster;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::prelude::*;
+use bevy::render::render_resource::{AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat};
+use bevy::shader::ShaderRef;
+use bevy::tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+/// The quadtree's root square (m) and depth: leaves are ROOT >> MAX_LEVEL = 160 m.
+const ROOT: f32 = 81920.0;
+const MAX_LEVEL: u8 = 9;
+const CELLS: usize = 64;
+/// Split a chunk when the camera is closer than this many chunk sizes.
+const SPLIT: f32 = 2.0;
+/// Trees: cell size (one tree candidate per cell; must match land.wesl), tile size, range.
+pub const TREE_CELL: f32 = 8.0;
+const TREE_TILE: f32 = 256.0;
+pub const TREE_RANGE: f32 = 950.0;
+
+// ---------------------------------------------------------------------------
+// Land material
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Default, ShaderType, Debug)]
+pub struct LandParams {
+    /// xy = cover map origin (world xz), z = cover map size (m), w = seed
+    pub rect: Vec4,
+    /// x = 3D tree range (m), y = tree cell (m), z = sea level, w = unused
+    pub trees: Vec4,
+}
+
+#[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+pub struct LandExt {
+    #[uniform(100)]
+    pub params: LandParams,
+    #[texture(101)]
+    #[sampler(102)]
+    pub cover_a: Handle<Image>,
+    #[texture(103)]
+    #[sampler(104)]
+    pub cover_b: Handle<Image>,
+    #[texture(105)]
+    #[sampler(106)]
+    pub noise: Handle<Image>,
+}
+
+impl MaterialExtension for LandExt {
+    fn fragment_shader() -> ShaderRef {
+        ShaderRef::Path("embedded://fpv_sim/shaders/land.wesl".into())
+    }
+}
+
+pub type LandMaterial = ExtendedMaterial<StandardMaterial, LandExt>;
+
+fn cover_image(res: usize, data: &[[u8; 4]]) -> Image {
+    let mut img = Image::new(
+        Extent3d { width: res as u32, height: res as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data.iter().flatten().copied().collect(),
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    img
+}
+
+/// Tileable noise, four independent octave mixes in RGBA, with mipmaps.
+fn noise_image() -> Image {
+    const S: usize = 512;
+    let tile = |p: Vec2, f: f32, seed: u32| {
+        // perlin on a torus: blend the four wrapped copies
+        let n = |q: Vec2| perlin(q * f, seed);
+        let (u, v) = (p.x, p.y);
+        (n(p) * (1.0 - u) + n(p - Vec2::X) * u) * (1.0 - v) + (n(p - Vec2::Y) * (1.0 - u) + n(p - Vec2::ONE) * u) * v
+    };
+    let mut levels: Vec<Vec<[f32; 4]>> = vec![(0..S * S)
+        .map(|k| {
+            let p = Vec2::new((k % S) as f32, (k / S) as f32) / S as f32;
+            let oct = |c: u32| {
+                let s = 900 + c * 10;
+                0.5 + 0.5 * (tile(p, 4.0, s) * 0.5 + tile(p, 8.0, s + 1) * 0.3 + tile(p, 16.0, s + 2) * 0.2 + tile(p, 32.0, s + 3) * 0.12 + tile(p, 64.0, s + 4) * 0.07) * 1.3
+            };
+            [oct(0), oct(1), oct(2), oct(3)]
+        })
+        .collect()];
+    let mut size = S;
+    while size > 1 {
+        let prev = levels.last().unwrap();
+        let half = size / 2;
+        let next = (0..half * half)
+            .map(|k| {
+                let (x, y) = (k % half * 2, k / half * 2);
+                let mut o = [0.0; 4];
+                for (c, v) in o.iter_mut().enumerate() {
+                    *v = (prev[y * size + x][c] + prev[y * size + x + 1][c] + prev[(y + 1) * size + x][c] + prev[(y + 1) * size + x + 1][c]) * 0.25;
+                }
+                o
+            })
+            .collect();
+        levels.push(next);
+        size = half;
+    }
+    let data: Vec<u8> = levels.iter().flatten().flat_map(|v| v.map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8)).collect();
+    let mut img = Image::new(
+        Extent3d { width: S as u32, height: S as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.texture_descriptor.mip_level_count = levels.len() as u32;
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..default()
+    });
+    img
+}
+
+// ---------------------------------------------------------------------------
+// Terrain chunks
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
+pub struct Key {
+    level: u8,
+    x: i32,
+    z: i32,
+}
+
+impl Key {
+    fn size(self) -> f32 {
+        ROOT / (1u32 << self.level) as f32
+    }
+    fn min(self, center: Vec2) -> Vec2 {
+        center - Vec2::splat(ROOT * 0.5) + Vec2::new(self.x as f32, self.z as f32) * self.size()
+    }
+    fn children(self) -> [Key; 4] {
+        let (l, x, z) = (self.level + 1, self.x * 2, self.z * 2);
+        [Key { level: l, x, z }, Key { level: l, x: x + 1, z }, Key { level: l, x, z: z + 1 }, Key { level: l, x: x + 1, z: z + 1 }]
+    }
+    fn parent(self) -> Key {
+        Key { level: self.level - 1, x: self.x.div_euclid(2), z: self.z.div_euclid(2) }
+    }
+    fn is_within(self, anc: Key) -> bool {
+        if self.level < anc.level {
+            return false;
+        }
+        let d = self.level - anc.level;
+        self.x >> d == anc.x && self.z >> d == anc.z
+    }
+}
+
+/// Where the camera is: xz and height above the ground.
+#[derive(Clone, Copy)]
+struct Eye {
+    pos: Vec2,
+    agl: f32,
+}
+
+fn wants_split(k: Key, center: Vec2, eye: Eye) -> bool {
+    if k.level >= MAX_LEVEL {
+        return false;
+    }
+    let lo = k.min(center);
+    let hi = lo + Vec2::splat(k.size());
+    let d = (eye.pos.clamp(lo, hi) - eye.pos).length();
+    (d * d + eye.agl * eye.agl).sqrt() < k.size() * SPLIT
+}
+
+fn chunk_mesh(h: &Hills, k: Key, center: Vec2) -> (Mesh, f32) {
+    let size = k.size();
+    let step = size / CELLS as f32;
+    let lo = k.min(center);
+    let mid = lo + Vec2::splat(size * 0.5);
+    let w = CELLS + 3; // one extra row/column each side for normals
+    let mut hs = vec![0.0f32; w * w];
+    for j in 0..w {
+        for i in 0..w {
+            let p = lo + Vec2::new(i as f32 - 1.0, j as f32 - 1.0) * step;
+            hs[j * w + i] = h.height(p.x, p.y);
+        }
+    }
+    let at = |i: usize, j: usize| hs[(j + 1) * w + i + 1];
+    let nv = CELLS + 1;
+    let mut pos = Vec::with_capacity(nv * nv + 4 * nv);
+    let mut nrm = Vec::with_capacity(nv * nv + 4 * nv);
+    let mut uv = Vec::with_capacity(nv * nv + 4 * nv);
+    let mut top = f32::MIN;
+    for j in 0..nv {
+        for i in 0..nv {
+            let y = at(i, j);
+            top = top.max(y);
+            let l = hs[(j + 1) * w + i];
+            let r = hs[(j + 1) * w + i + 2];
+            let d = hs[j * w + i + 1];
+            let u = hs[(j + 2) * w + i + 1];
+            pos.push([i as f32 * step - size * 0.5, y, j as f32 * step - size * 0.5]);
+            nrm.push(Vec3::new(l - r, 2.0 * step, d - u).normalize().to_array());
+            uv.push([i as f32 / CELLS as f32, j as f32 / CELLS as f32]);
+        }
+    }
+    let mut idx = Vec::with_capacity(CELLS * CELLS * 6 + CELLS * 24);
+    for j in 0..CELLS {
+        for i in 0..CELLS {
+            let a = (j * nv + i) as u32;
+            let (b, c, d) = (a + 1, a + nv as u32, a + nv as u32 + 1);
+            // alternate the diagonal for a less directional look
+            if (i + j) % 2 == 0 {
+                idx.extend_from_slice(&[a, c, b, b, c, d]);
+            } else {
+                idx.extend_from_slice(&[a, c, d, a, d, b]);
+            }
+        }
+    }
+    // skirts hide the cracks between chunks of different detail
+    let drop = step * 1.5 + 1.0;
+    let edges: [Vec<usize>; 4] = [
+        (0..nv).collect(),                                // z = 0 row
+        (0..nv).map(|i| (nv - 1) * nv + i).collect(),     // z = max
+        (0..nv).map(|j| j * nv).collect(),                // x = 0
+        (0..nv).map(|j| j * nv + nv - 1).collect(),       // x = max
+    ];
+    for (e, edge) in edges.iter().enumerate() {
+        let base = pos.len() as u32;
+        for &v in edge {
+            let p = pos[v];
+            pos.push([p[0], p[1] - drop, p[2]]);
+            nrm.push(nrm[v]);
+            uv.push(uv[v]);
+        }
+        for s in 0..edge.len() - 1 {
+            let (a, b) = (edge[s] as u32, edge[s + 1] as u32);
+            let (c, d) = (base + s as u32, base + s as u32 + 1);
+            // winding so the skirt faces outwards (both sides drawn by culling rules otherwise)
+            if e == 0 || e == 3 {
+                idx.extend_from_slice(&[a, b, c, b, d, c]);
+            } else {
+                idx.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+    }
+    let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_indices(Indices::U32(idx));
+    let _ = mid;
+    (mesh, top)
+}
+
+#[derive(Component)]
+pub struct HillsEntity;
+
+#[derive(Component)]
+pub struct Chunk(#[allow(dead_code)] Key);
+
+/// The streaming state for the current hills map.
+#[derive(Resource)]
+pub struct HillsStream {
+    hills: Arc<Hills>,
+    center: Vec2,
+    material: Handle<LandMaterial>,
+    displayed: HashSet<Key>,
+    built: HashMap<Key, (Entity, u32)>,
+    pending: HashMap<Key, Task<(Mesh, f32)>>,
+    frame: u32,
+    trees: HashMap<(i32, i32), Entity>,
+    tree_pending: HashMap<(i32, i32), Task<Option<Mesh>>>,
+    tree_mat: Handle<StandardMaterial>,
+}
+
+fn spawn_chunk(commands: &mut Commands, meshes: &mut Assets<Mesh>, s: &HillsStream, k: Key, mesh: Mesh, top: f32) -> Entity {
+    let mid = k.min(s.center) + Vec2::splat(k.size() * 0.5);
+    let mut e = commands.spawn((
+        HillsEntity,
+        crate::world::MapEntity,
+        Chunk(k),
+        Mesh3d(meshes.add(mesh)),
+        MeshMaterial3d(s.material.clone()),
+        Transform::from_xyz(mid.x, 0.0, mid.y),
+        Visibility::Hidden,
+    ));
+    if top < -2.0 {
+        e.insert(NotShadowCaster);
+    }
+    e.id()
+}
+
+/// The camera that matters for detail: the tour camera when recording, else the FPV camera.
+fn eye(h: &Hills, cams: &Query<(&GlobalTransform, Has<crate::tour::TourCamera>), Or<(With<crate::hud::FpvCamera>, With<crate::tour::TourCamera>)>>) -> Option<Eye> {
+    let mut best: Option<(Vec3, bool)> = None;
+    for (t, tour) in cams {
+        if best.is_none_or(|(_, bt)| tour && !bt) {
+            best = Some((t.translation(), tour));
+        }
+    }
+    let p = best?.0;
+    Some(Eye { pos: Vec2::new(p.x, p.z), agl: (p.y - h.height(p.x, p.z).max(0.0)).max(1.0) })
+}
+
+/// Build the first view synchronously (no blurry world on the first frame), in threads.
+fn initial_cut(h: &Hills, center: Vec2, e: Eye) -> Vec<Key> {
+    let mut out = Vec::new();
+    let mut stack = vec![Key { level: 0, x: 0, z: 0 }];
+    while let Some(k) = stack.pop() {
+        if wants_split(k, center, e) {
+            stack.extend(k.children());
+        } else {
+            out.push(k);
+        }
+    }
+    let _ = h;
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_hills(
+    commands: &mut Commands,
+    h: Arc<Hills>,
+    meshes: &mut Assets<Mesh>,
+    mats: &mut Assets<StandardMaterial>,
+    land_mats: &mut Assets<LandMaterial>,
+    water_mats: &mut Assets<crate::terrain::WaterMaterial>,
+    images: &mut Assets<Image>,
+) {
+    let t0 = std::time::Instant::now();
+    let (origin, size) = h.cover_rect();
+    let material = land_mats.add(LandMaterial {
+        base: StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.9, reflectance: 0.25, ..default() },
+        extension: LandExt {
+            params: LandParams {
+                rect: Vec4::new(origin.x, origin.y, size, h.def.seed as f32),
+                trees: Vec4::new(TREE_RANGE, TREE_CELL, 0.0, 0.0),
+            },
+            cover_a: images.add(cover_image(h.cover.res, &h.cover.a)),
+            cover_b: images.add(cover_image(h.cover.res, &h.cover.b)),
+            noise: images.add(noise_image()),
+        },
+    });
+    let center = Vec2::new(h.def.center[0] as f32, h.def.center[1] as f32);
+    let spawn_eye = Eye { pos: Vec2::new(h.spawn.x, h.spawn.z), agl: 2.0 };
+    let cut = initial_cut(&h, center, spawn_eye);
+    let threads = std::thread::available_parallelism().map_or(4, |v| v.get());
+    let built_meshes: Vec<(Key, Mesh, f32)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = cut
+            .chunks(cut.len().div_ceil(threads))
+            .map(|part| {
+                let h = &h;
+                scope.spawn(move || part.iter().map(|&k| {
+                    let (m, top) = chunk_mesh(h, k, center);
+                    (k, m, top)
+                }).collect::<Vec<_>>())
+            })
+            .collect();
+        handles.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    let tree_mat = mats.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.85, reflectance: 0.2, ..default() });
+    let mut stream = HillsStream {
+        hills: h.clone(),
+        center,
+        material,
+        displayed: HashSet::new(),
+        built: HashMap::new(),
+        pending: HashMap::new(),
+        frame: 0,
+        trees: HashMap::new(),
+        tree_pending: HashMap::new(),
+        tree_mat,
+    };
+    for (k, m, top) in built_meshes {
+        let e = spawn_chunk(commands, meshes, &stream, k, m, top);
+        commands.entity(e).insert(Visibility::Inherited);
+        stream.built.insert(k, (e, 0));
+        stream.displayed.insert(k);
+    }
+    // trees around the spawn, also up front
+    let tiles = tree_tiles_near(spawn_eye.pos);
+    let tree_built: Vec<((i32, i32), Option<Mesh>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = tiles
+            .chunks(tiles.len().div_ceil(threads).max(1))
+            .map(|part| {
+                let h = &h;
+                scope.spawn(move || part.iter().map(|&t| (t, tree_tile_mesh(h, t))).collect::<Vec<_>>())
+            })
+            .collect();
+        handles.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    for (t, m) in tree_built {
+        let e = spawn_tree_tile(commands, meshes, &stream.tree_mat, t, m);
+        stream.trees.insert(t, e);
+    }
+    let n_chunks = stream.built.len();
+    commands.insert_resource(stream);
+
+    spawn_static(commands, &h, meshes, mats, water_mats, images);
+    info!("hills: {n_chunks} terrain chunks + statics in {:.2}s", t0.elapsed().as_secs_f32());
+}
+
+/// Stream terrain chunks and tree tiles around the camera.
+#[allow(clippy::too_many_arguments)]
+pub fn stream(
+    mut commands: Commands,
+    stream: Option<ResMut<HillsStream>>,
+    cams: Query<(&GlobalTransform, Has<crate::tour::TourCamera>), Or<(With<crate::hud::FpvCamera>, With<crate::tour::TourCamera>)>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut vis: Query<&mut Visibility, With<Chunk>>,
+    tour: Option<Res<crate::tour::TourArgs>>,
+) {
+    let Some(mut s) = stream else { return };
+    let Some(e) = eye(&s.hills, &cams) else { return };
+    s.frame += 1;
+    let frame = s.frame;
+    let pool = AsyncComputeTaskPool::get();
+
+    // finished chunk builds
+    let finished: Vec<(Key, (Mesh, f32))> = s.pending.iter_mut().filter_map(|(k, t)| block_on(future::poll_once(t)).map(|r| (*k, r))).collect();
+    for (k, (m, top)) in finished {
+        s.pending.remove(&k);
+        let ent = spawn_chunk(&mut commands, &mut meshes, &s, k, m, top);
+        s.built.insert(k, (ent, frame));
+    }
+
+    // refine / coarsen the displayed cut
+    let center = s.center;
+    let mut request: Vec<Key> = Vec::new();
+    let mut changes: Vec<(Vec<Key>, Vec<Key>)> = Vec::new();
+    let mut removed: HashSet<Key> = HashSet::new();
+    for &k in s.displayed.iter() {
+        if removed.contains(&k) {
+            continue;
+        }
+        if wants_split(k, center, e) {
+            let kids = k.children();
+            let missing: Vec<Key> = kids.iter().copied().filter(|c| !s.built.contains_key(c)).collect();
+            if missing.is_empty() {
+                changes.push((vec![k], kids.to_vec()));
+                removed.insert(k);
+            } else {
+                request.extend(missing);
+            }
+        } else if k.level > 0 && !wants_split(k.parent(), center, e) {
+            let p = k.parent();
+            if s.built.contains_key(&p) {
+                let under: Vec<Key> = s.displayed.iter().copied().filter(|d| d.is_within(p)).collect();
+                for u in &under {
+                    removed.insert(*u);
+                }
+                changes.push((under, vec![p]));
+            } else {
+                request.push(p);
+            }
+        }
+    }
+    for (old, new) in changes {
+        for o in old {
+            s.displayed.remove(&o);
+        }
+        for n in new {
+            s.displayed.insert(n);
+        }
+    }
+    // coarse first: they unlock the most
+    request.sort_by_key(|k| k.level);
+    request.dedup();
+    let budget = if tour.is_some() { 64 } else { 12 };
+    for k in request {
+        if s.pending.len() >= budget {
+            break;
+        }
+        if s.pending.contains_key(&k) || s.built.contains_key(&k) {
+            continue;
+        }
+        let h = s.hills.clone();
+        s.pending.insert(k, pool.spawn(async move { chunk_mesh(&h, k, center) }));
+    }
+    // visibility, and drop chunks not shown for a while (keep a cache of recent ones)
+    let displayed = s.displayed.clone();
+    let mut evict = Vec::new();
+    for (k, (ent, last)) in s.built.iter_mut() {
+        let show = displayed.contains(k);
+        if show {
+            *last = frame;
+        }
+        if let Ok(mut v) = vis.get_mut(*ent) {
+            let want = if show { Visibility::Inherited } else { Visibility::Hidden };
+            if *v != want {
+                *v = want;
+            }
+        }
+        if !show && frame.wrapping_sub(*last) > 600 {
+            evict.push(*k);
+        }
+    }
+    for k in evict {
+        if let Some((ent, _)) = s.built.remove(&k) {
+            commands.entity(ent).despawn();
+        }
+    }
+
+    // trees
+    let tiles = tree_tiles_near(e.pos);
+    let want: HashSet<(i32, i32)> = tiles.iter().copied().collect();
+    let done: Vec<((i32, i32), Option<Mesh>)> = s.tree_pending.iter_mut().filter_map(|(k, t)| block_on(future::poll_once(t)).map(|m| (*k, m))).collect();
+    for (t, m) in done {
+        s.tree_pending.remove(&t);
+        let ent = spawn_tree_tile(&mut commands, &mut meshes, &s.tree_mat, t, m);
+        s.trees.insert(t, ent);
+    }
+    let gone: Vec<(i32, i32)> = s.trees.keys().copied().filter(|t| !want.contains(t) && tile_dist(*t, e.pos) > TREE_RANGE + TREE_TILE * 1.5).collect();
+    for t in gone {
+        if let Some(ent) = s.trees.remove(&t) {
+            commands.entity(ent).despawn();
+        }
+    }
+    let mut tiles = tiles;
+    tiles.sort_by(|a, b| tile_dist(*a, e.pos).total_cmp(&tile_dist(*b, e.pos)));
+    for t in tiles {
+        if s.tree_pending.len() >= budget / 2 {
+            break;
+        }
+        if s.trees.contains_key(&t) || s.tree_pending.contains_key(&t) {
+            continue;
+        }
+        let h = s.hills.clone();
+        s.tree_pending.insert(t, pool.spawn(async move { tree_tile_mesh(&h, t) }));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Trees
+// ---------------------------------------------------------------------------
+
+fn tile_dist(t: (i32, i32), p: Vec2) -> f32 {
+    let c = (Vec2::new(t.0 as f32, t.1 as f32) + 0.5) * TREE_TILE;
+    c.distance(p)
+}
+
+fn tree_tiles_near(p: Vec2) -> Vec<(i32, i32)> {
+    let r = ((TREE_RANGE + TREE_TILE) / TREE_TILE).ceil() as i32;
+    let (ci, cj) = ((p.x / TREE_TILE).floor() as i32, (p.y / TREE_TILE).floor() as i32);
+    let mut out = Vec::new();
+    for j in cj - r..=cj + r {
+        for i in ci - r..=ci + r {
+            if tile_dist((i, j), p) < TREE_RANGE + TREE_TILE * 0.71 {
+                out.push((i, j));
+            }
+        }
+    }
+    out
+}
+
+/// A tree candidate in cell (i, j): position, crown radius, colour variant, conifer? -- the same
+/// numbers land.wesl uses for its painted canopy, so the 3D trees sit exactly on it.
+pub fn tree_in_cell(h: &Hills, i: i32, j: i32) -> Option<(Vec2, f32, u32, bool)> {
+    let seed = h.def.seed;
+    let k = hash(i, j, seed.wrapping_add(500));
+    let jx = 0.15 + 0.7 * (k & 0xff) as f32 / 255.0;
+    let jz = 0.15 + 0.7 * ((k >> 8) & 0xff) as f32 / 255.0;
+    let p = (Vec2::new(i as f32 + jx, j as f32 + jz)) * TREE_CELL;
+    let dens = h.cover_sample(p).0[0];
+    let present = ((k >> 16) & 0xff) as f32 / 255.0;
+    if present >= dens * 0.97 {
+        return None;
+    }
+    let v = hash(i, j, seed.wrapping_add(501));
+    let conifer = (v & 0xff) < 26;
+    let r = (3.2 + 2.2 * ((k >> 24) & 0xff) as f32 / 255.0) * if conifer { 0.6 } else { 1.0 };
+    Some((p, r, v >> 8, conifer))
+}
+
+/// Tree colours (linear), shared with the shader's canopy palette.
+pub fn tree_color(v: u32) -> Vec3 {
+    let pick = (v & 0xff) as f32 / 255.0;
+    let shade = 0.8 + 0.4 * ((v >> 8) & 0xff) as f32 / 255.0;
+    let c = if pick < 0.62 {
+        Vec3::new(0.045, 0.085, 0.03)
+    } else if pick < 0.8 {
+        Vec3::new(0.07, 0.1, 0.035)
+    } else if pick < 0.9 {
+        Vec3::new(0.16, 0.13, 0.03)
+    } else if pick < 0.96 {
+        Vec3::new(0.2, 0.09, 0.025)
+    } else {
+        Vec3::new(0.11, 0.1, 0.06)
+    };
+    c * shade
+}
+
+fn tree_tile_mesh(h: &Hills, t: (i32, i32)) -> Option<Mesh> {
+    let per = (TREE_TILE / TREE_CELL) as i32;
+    let origin = Vec2::new(t.0 as f32, t.1 as f32) * TREE_TILE;
+    let mut pos: Vec<[f32; 3]> = Vec::new();
+    let mut nrm: Vec<[f32; 3]> = Vec::new();
+    let mut col: Vec<[f32; 4]> = Vec::new();
+    let mut idx: Vec<u32> = Vec::new();
+    // unit crown: an octahedron subdivided once and puffed out (32 faces)
+    let (crown_v, crown_f) = unit_crown();
+    for j in 0..per {
+        for i in 0..per {
+            let (ci, cj) = (t.0 * per + i, t.1 * per + j);
+            let Some(ts) = tree_shape(h, ci, cj) else { continue };
+            let TreeShape { pos: p, ground, trunk_top: th, crown: scale, crown_y: lift, color: v, conifer, rot, .. } = ts;
+            let r = ts.crown.x;
+            let _ = r;
+            let k = hash(ci, cj, 77);
+            let c = tree_color(v);
+            let base = Vec3::new(p.x - origin.x, ground, p.y - origin.y);
+            let lift = lift - ground;
+            let th = th - ground;
+            let (sn, cs) = rot.sin_cos();
+            let trunk_c = Vec3::new(0.05, 0.04, 0.03);
+            // trunk: a thin 4-sided post
+            let tw = ts.trunk_r;
+            let b0 = pos.len() as u32;
+            for (dx, dz) in [(-tw, -tw), (tw, -tw), (tw, tw), (-tw, tw)] {
+                for y in [-0.5, th] {
+                    pos.push((base + Vec3::new(dx, y, dz)).to_array());
+                    nrm.push(Vec3::new(dx, 0.0, dz).normalize().to_array());
+                    col.push([trunk_c.x, trunk_c.y, trunk_c.z, 1.0]);
+                }
+            }
+            for s in 0..4u32 {
+                let (a, b) = (b0 + s * 2, b0 + ((s + 1) % 4) * 2);
+                idx.extend_from_slice(&[a, b, a + 1, b, b + 1, a + 1]);
+            }
+            // crown
+            let b0 = pos.len() as u32;
+            for (vi, uvec) in crown_v.iter().enumerate() {
+                let mut q = *uvec;
+                if conifer {
+                    // a cone-ish spire: pinch the top, widen the bottom
+                    let y = q.y;
+                    let wgt = (1.0 - (y + 1.0) * 0.5).max(0.0) * 1.15 + 0.05;
+                    q = Vec3::new(q.x * wgt, y, q.z * wgt);
+                }
+                let jit = 1.0 + 0.16 * (((k >> (vi % 24)) & 3) as f32 / 3.0 - 0.5);
+                let local = Vec3::new(q.x * cs - q.z * sn, q.y, q.x * sn + q.z * cs) * scale * jit;
+                pos.push((base + Vec3::Y * lift + local).to_array());
+                // soft normals: mostly outwards from the crown centre, biased up
+                let n = (uvec.normalize() + Vec3::Y * 0.6).normalize();
+                nrm.push(n.to_array());
+                let shade = 0.75 + 0.35 * (uvec.y * 0.5 + 0.5);
+                col.push([c.x * shade, c.y * shade, c.z * shade, 1.0]);
+            }
+            for f in &crown_f {
+                idx.extend_from_slice(&[b0 + f[0], b0 + f[1], b0 + f[2]]);
+            }
+        }
+    }
+    if idx.is_empty() {
+        return None;
+    }
+    Some(
+        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, col)
+            .with_inserted_indices(Indices::U32(idx)),
+    )
+}
+
+/// A tree's solid shape (world space): the same numbers draw it and collide with it.
+pub struct TreeShape {
+    pub pos: Vec2,
+    pub ground: f32,
+    pub trunk_top: f32,
+    pub trunk_r: f32,
+    /// Crown half extents (x, y, z) and centre height.
+    pub crown: Vec3,
+    pub crown_y: f32,
+    pub color: u32,
+    pub conifer: bool,
+    pub rot: f32,
+}
+
+pub fn tree_shape(h: &Hills, i: i32, j: i32) -> Option<TreeShape> {
+    let (p, r, v, conifer) = tree_in_cell(h, i, j)?;
+    let ground = h.height(p.x, p.y);
+    if ground < 0.5 {
+        return None;
+    }
+    let k = hash(i, j, 77);
+    let tall = 0.8 + 0.5 * (k & 0xff) as f32 / 255.0;
+    let th = if conifer { 2.0 } else { r * 1.1 * tall + 1.0 };
+    let (crown, lift) = if conifer {
+        (Vec3::new(r * 1.1, r * 3.6 * tall, r * 1.1), th + r * 1.8 * tall)
+    } else {
+        (Vec3::new(r, r * 0.85 * tall, r), th + r * 0.55 * tall)
+    };
+    Some(TreeShape { pos: p, ground, trunk_top: ground + th, trunk_r: 0.18 + r * 0.04, crown, crown_y: ground + lift, color: v, conifer, rot: (k >> 8) as f32 * 1e-4 })
+}
+
+/// Sphere vs the trees around p: (normal, depth) of the deepest contact.
+pub fn tree_contact(h: &Hills, p: Vec3, radius: f32) -> Option<(Vec3, f32)> {
+    let (ci, cj) = ((p.x / TREE_CELL).floor() as i32, (p.z / TREE_CELL).floor() as i32);
+    let mut best: Option<(Vec3, f32)> = None;
+    for j in cj - 1..=cj + 1 {
+        for i in ci - 1..=ci + 1 {
+            let Some(t) = tree_shape(h, i, j) else { continue };
+            let flat = Vec2::new(p.x, p.z) - t.pos;
+            let d = flat.length();
+            // trunk
+            if p.y > t.ground && p.y < t.trunk_top && d < t.trunk_r + radius {
+                let depth = t.trunk_r + radius - d;
+                if best.is_none_or(|b| depth > b.1) {
+                    let n = if d > 1e-4 { flat / d } else { Vec2::X };
+                    best = Some((Vec3::new(n.x, 0.0, n.y), depth));
+                }
+            }
+            // crown: an ellipsoid (conifers are pointier, near enough)
+            let e = t.crown * 0.92 + Vec3::splat(radius);
+            let rel = Vec3::new(flat.x, p.y - t.crown_y, flat.y);
+            let q = rel / e;
+            let f = q.length();
+            if f < 1.0 {
+                let depth = (1.0 - f) * e.min_element();
+                if best.is_none_or(|b| depth > b.1) {
+                    let n = (rel / (e * e)).normalize_or(Vec3::Y);
+                    best = Some((n, depth));
+                }
+            }
+        }
+    }
+    best
+}
+
+fn unit_crown() -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let mut v = vec![Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
+    let faces = [[2, 4, 0], [2, 0, 5], [2, 5, 1], [2, 1, 4], [3, 0, 4], [3, 5, 0], [3, 1, 5], [3, 4, 1]];
+    let mut mid: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut out = Vec::new();
+    let mut m = |a: u32, b: u32, v: &mut Vec<Vec3>| -> u32 {
+        let key = (a.min(b), a.max(b));
+        *mid.entry(key).or_insert_with(|| {
+            v.push(((v[a as usize] + v[b as usize]) * 0.5).normalize());
+            (v.len() - 1) as u32
+        })
+    };
+    for f in faces {
+        let (a, b, c) = (f[0], f[1], f[2]);
+        let ab = m(a, b, &mut v);
+        let bc = m(b, c, &mut v);
+        let ca = m(c, a, &mut v);
+        out.extend_from_slice(&[[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+    }
+    (v, out)
+}
+
+fn spawn_tree_tile(commands: &mut Commands, meshes: &mut Assets<Mesh>, mat: &Handle<StandardMaterial>, t: (i32, i32), m: Option<Mesh>) -> Entity {
+    let origin = Vec2::new(t.0 as f32, t.1 as f32) * TREE_TILE;
+    let mut e = commands.spawn((HillsEntity, crate::world::MapEntity, Transform::from_xyz(origin.x, 0.0, origin.y), Visibility::default()));
+    if let Some(m) = m {
+        e.insert((Mesh3d(meshes.add(m)), MeshMaterial3d(mat.clone())));
+    }
+    e.id()
+}
+
+// ---------------------------------------------------------------------------
+// Static scenery: sea, river, roads, bridges, houses, the launch site
+// ---------------------------------------------------------------------------
+
+/// Simple mesh builder with vertex colours.
+#[derive(Default)]
+struct Builder {
+    pos: Vec<[f32; 3]>,
+    nrm: Vec<[f32; 3]>,
+    col: Vec<[f32; 4]>,
+    uv: Vec<[f32; 2]>,
+    idx: Vec<u32>,
+}
+
+impl Builder {
+    fn quad(&mut self, a: Vec3, b: Vec3, c: Vec3, d: Vec3, color: Vec3) {
+        let n = (b - a).cross(d - a).normalize_or_zero();
+        let base = self.pos.len() as u32;
+        for p in [a, b, c, d] {
+            self.pos.push(p.to_array());
+            self.nrm.push(n.to_array());
+            self.col.push([color.x, color.y, color.z, 1.0]);
+            self.uv.push([0.0, 0.0]);
+        }
+        self.idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    fn tri(&mut self, a: Vec3, b: Vec3, c: Vec3, color: Vec3) {
+        let n = (b - a).cross(c - a).normalize_or_zero();
+        let base = self.pos.len() as u32;
+        for p in [a, b, c] {
+            self.pos.push(p.to_array());
+            self.nrm.push(n.to_array());
+            self.col.push([color.x, color.y, color.z, 1.0]);
+            self.uv.push([0.0, 0.0]);
+        }
+        self.idx.extend_from_slice(&[base, base + 1, base + 2]);
+    }
+    /// Axis-aligned-in-local-frame box from a centre, half extents and a yaw.
+    fn cuboid(&mut self, c: Vec3, half: Vec3, yaw: f32, color: Vec3, top_color: Vec3) {
+        let r = Quat::from_rotation_y(yaw);
+        let p = |x: f32, y: f32, z: f32| c + r * Vec3::new(x * half.x, y * half.y, z * half.z);
+        let (a, b, cc, d) = (p(-1.0, -1.0, 1.0), p(1.0, -1.0, 1.0), p(1.0, 1.0, 1.0), p(-1.0, 1.0, 1.0));
+        let (e, f, g, h) = (p(-1.0, -1.0, -1.0), p(1.0, -1.0, -1.0), p(1.0, 1.0, -1.0), p(-1.0, 1.0, -1.0));
+        self.quad(a, b, cc, d, color); // +z
+        self.quad(f, e, h, g, color); // -z
+        self.quad(b, f, g, cc, color); // +x
+        self.quad(e, a, d, h, color); // -x
+        self.quad(d, cc, g, h, top_color); // top
+    }
+    fn mesh(self) -> Option<Mesh> {
+        if self.idx.is_empty() {
+            return None;
+        }
+        Some(
+            Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.pos)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.nrm)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.col)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv)
+                .with_inserted_indices(Indices::U32(self.idx)),
+        )
+    }
+}
+
+fn srgb(r: f32, g: f32, b: f32) -> Vec3 {
+    let l = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    Vec3::new(l(r), l(g), l(b))
+}
+
+/// One house: plastered walls on a plinth (hillside houses stand on a concrete base), windows,
+/// and a hip or gable roof in tile, tin or slate.
+fn house(b: &mut Builder, h: &Hills, o: &House, origin: Vec3) {
+    let s = o.style;
+    let walls = [srgb(0.93, 0.92, 0.88), srgb(0.95, 0.93, 0.85), srgb(0.9, 0.88, 0.84), srgb(0.88, 0.85, 0.75), srgb(0.7, 0.69, 0.67), srgb(0.93, 0.85, 0.74), srgb(0.84, 0.87, 0.9), srgb(0.9, 0.8, 0.7), srgb(0.78, 0.84, 0.78), srgb(0.6, 0.6, 0.6)];
+    let roofs = [srgb(0.55, 0.2, 0.13), srgb(0.6, 0.25, 0.15), srgb(0.48, 0.18, 0.12), srgb(0.35, 0.35, 0.37), srgb(0.25, 0.42, 0.48), srgb(0.28, 0.4, 0.3), srgb(0.62, 0.32, 0.2), srgb(0.7, 0.72, 0.74)];
+    let wall = walls[(s % walls.len() as u32) as usize];
+    let roof = roofs[((s / 7) % roofs.len() as u32) as usize];
+    let glass = srgb(0.08, 0.09, 0.1);
+    let r = Quat::from_rotation_y(o.yaw);
+    let half = Vec3::new(o.size.x * 0.5, 0.0, o.size.y * 0.5);
+    // floor level: the highest ground under the corners (the downhill side gets a tall plinth)
+    let mut floor = f32::MIN;
+    let mut low = f32::MAX;
+    for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        let p = o.pos + r * Vec3::new(x * half.x, 0.0, z * half.z);
+        let g = h.height(p.x, p.z);
+        floor = floor.max(g);
+        low = low.min(g);
+    }
+    let storey = 3.0;
+    let height = storey * o.floors as f32;
+    let c = Vec3::new(o.pos.x, 0.0, o.pos.z) - origin;
+    if floor - low > 0.3 || o.block {
+        let ph = (floor - low) + 0.6;
+        b.cuboid(c + Vec3::Y * (floor - ph * 0.5 + 0.3), Vec3::new(half.x + 0.05, ph * 0.5, half.z + 0.05), o.yaw, srgb(0.55, 0.54, 0.52), srgb(0.55, 0.54, 0.52));
+    }
+    let base = floor + 0.3;
+    b.cuboid(c + Vec3::Y * (base + height * 0.5), Vec3::new(half.x, height * 0.5, half.z), o.yaw, wall, if o.block { srgb(0.45, 0.45, 0.45) } else { wall });
+    // windows on the long sides and the ends
+    let win = |b: &mut Builder, along: Vec3, out: Vec3, len: f32, centre: Vec3| {
+        let n = ((len - 2.0) / 3.2).floor().max(1.0) as i32;
+        for fl in 0..o.floors {
+            let y = base + fl as f32 * storey + 1.0;
+            for k in 0..n {
+                let t = (k as f32 + 0.5) / n as f32 - 0.5;
+                let m = centre + along * (t * (len - 2.0)) + out * 0.04 + Vec3::Y * y;
+                let (w2, hh) = (0.6, 1.3);
+                b.quad(m - along * w2, m + along * w2, m + along * w2 + Vec3::Y * hh, m - along * w2 + Vec3::Y * hh, glass);
+            }
+        }
+    };
+    let ax = r * Vec3::X;
+    let az = r * Vec3::Z;
+    win(b, ax, az, o.size.x, c + az * half.z);
+    win(b, -ax, -az, o.size.x, c - az * half.z);
+    win(b, -az, ax, o.size.y, c + ax * half.x);
+    win(b, az, -ax, o.size.y, c - ax * half.x);
+    if o.block {
+        return;
+    }
+    // roof: overhang, hip (pyramid-ish) or gable
+    let top = base + height;
+    let over = 0.6;
+    let hx = half.x + over;
+    let hz = half.z + over;
+    let rise = 1.4 + 0.5 * o.size.y * 0.1 + (s % 3) as f32 * 0.3;
+    let p = |x: f32, y: f32, z: f32| c + r * Vec3::new(x, 0.0, z) + Vec3::Y * y;
+    let eave = top - 0.15;
+    let (a, bb, cc, d) = (p(-hx, eave, hz), p(hx, eave, hz), p(hx, eave, -hz), p(-hx, eave, -hz));
+    if (s / 3) % 3 == 0 {
+        // gable along x
+        let (e, f) = (p(-hx, top + rise, 0.0), p(hx, top + rise, 0.0));
+        b.quad(a, bb, f, e, roof);
+        b.quad(cc, d, e, f, roof);
+        b.tri(bb, cc, f, wall);
+        b.tri(d, a, e, wall);
+    } else {
+        // hip roof with a short ridge
+        let ridge = (hx - hz).max(0.0) * 0.9;
+        let (e, f) = (p(-ridge, top + rise, 0.0), p(ridge, top + rise, 0.0));
+        b.quad(a, bb, f, e, roof);
+        b.quad(cc, d, e, f, roof);
+        b.tri(bb, cc, f, roof * 0.92);
+        b.tri(d, a, e, roof * 0.92);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_static(
+    commands: &mut Commands,
+    h: &Arc<Hills>,
+    meshes: &mut Assets<Mesh>,
+    mats: &mut Assets<StandardMaterial>,
+    water_mats: &mut Assets<crate::terrain::WaterMaterial>,
+    images: &mut Assets<Image>,
+) {
+    let vc = mats.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.8, reflectance: 0.3, ..default() });
+
+    // houses, merged per 1 km tile
+    let mut tiles: HashMap<(i32, i32), Builder> = HashMap::new();
+    for o in &h.houses {
+        let t = ((o.pos.x / 1000.0).floor() as i32, (o.pos.z / 1000.0).floor() as i32);
+        let origin = Vec3::new(t.0 as f32 * 1000.0, 0.0, t.1 as f32 * 1000.0);
+        house(tiles.entry(t).or_default(), h, o, origin);
+    }
+    for (t, b) in tiles {
+        if let Some(m) = b.mesh() {
+            commands.spawn((HillsEntity, crate::world::MapEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(vc.clone()), Transform::from_xyz(t.0 as f32 * 1000.0, 0.0, t.1 as f32 * 1000.0)));
+        }
+    }
+
+    // roads: asphalt ribbons (markings in the texture), bridges where they leave the ground
+    let road_tex = images.add(road_texture());
+    let road_mat = mats.add(StandardMaterial {
+        base_color: Color::WHITE,
+        base_color_texture: Some(road_tex),
+        perceptual_roughness: 0.85,
+        reflectance: 0.3,
+        depth_bias: 60.0,
+        ..default()
+    });
+    let concrete = srgb(0.62, 0.61, 0.58);
+    for road in &h.roads {
+        let mut b = Builder::default();
+        let mut bridge = Builder::default();
+        let pts = &road.pts;
+        let o = pts[0];
+        let half = road.width * 0.5;
+        // u: 0..1 across (texture rows: motorway uses the left half, roads the right)
+        let (u0, u1) = match road.kind {
+            RoadKind::Motorway => (0.0, 0.5),
+            _ => (0.5, 1.0),
+        };
+        let mut vlen = 0.0;
+        let mut last_pillar = -100.0;
+        for i in 0..pts.len() {
+            let dir = (pts[(i + 1).min(pts.len() - 1)] - pts[i.saturating_sub(1)]).with_y(0.0).normalize_or_zero();
+            let side = Vec3::new(-dir.z, 0.0, dir.x);
+            if i > 0 {
+                vlen += pts[i].distance(pts[i - 1]);
+            }
+            let c = pts[i] - o;
+            b.pos.push((c - side * half).to_array());
+            b.pos.push((c + side * half).to_array());
+            b.nrm.extend_from_slice(&[[0.0, 1.0, 0.0]; 2]);
+            b.col.extend_from_slice(&[[1.0; 4]; 2]);
+            let v = vlen / (road.width * 2.0);
+            b.uv.push([u0, v]);
+            b.uv.push([u1, v]);
+            if i > 0 {
+                let k = (i as u32 - 1) * 2;
+                b.idx.extend_from_slice(&[k, k + 2, k + 1, k + 1, k + 2, k + 3]);
+            }
+            // bridge deck sides and pillars where the road is well above the natural ground
+            let p = pts[i];
+            let ground = h.height_natural(p.x, p.z);
+            let clear = p.y - ground;
+            if clear > 3.0 && i > 0 {
+                let q = pts[i - 1] - o;
+                let qside = {
+                    let d = (pts[i] - pts[i - 1]).with_y(0.0).normalize_or_zero();
+                    Vec3::new(-d.z, 0.0, d.x)
+                };
+                let deck = 1.4;
+                for sgn in [-1.0f32, 1.0] {
+                    let (a, bb) = (q + qside * sgn * (half + 0.3), c + side * sgn * (half + 0.3));
+                    let (ta, tb) = (a + Vec3::Y * 0.9, bb + Vec3::Y * 0.9);
+                    let (da, db) = (a - Vec3::Y * deck, bb - Vec3::Y * deck);
+                    if sgn > 0.0 {
+                        bridge.quad(da, db, tb, ta, concrete);
+                    } else {
+                        bridge.quad(db, da, ta, tb, concrete);
+                    }
+                }
+                // underside
+                bridge.quad(q + qside * (half + 0.3) - Vec3::Y * deck, c + side * (half + 0.3) - Vec3::Y * deck, c - side * (half + 0.3) - Vec3::Y * deck, q - qside * (half + 0.3) - Vec3::Y * deck, concrete * 0.6);
+                if vlen - last_pillar > 38.0 && clear > 4.0 {
+                    last_pillar = vlen;
+                    let cols: &[f32] = if road.kind == RoadKind::Motorway { &[-0.6, 0.6] } else { &[0.0] };
+                    for &f in cols {
+                        let at = c + side * half * f;
+                        let ph = clear + 2.0;
+                        bridge.cuboid(at - Vec3::Y * (ph * 0.5 + deck * 0.5), Vec3::new(0.9, ph * 0.5, 0.9), dir.x.atan2(dir.z), concrete * 0.85, concrete * 0.85);
+                    }
+                }
+            }
+        }
+        if let Some(m) = b.mesh() {
+            commands.spawn((HillsEntity, crate::world::MapEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(road_mat.clone()), Transform::from_translation(o), NotShadowCaster));
+        }
+        if let Some(m) = bridge.mesh() {
+            commands.spawn((HillsEntity, crate::world::MapEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(vc.clone()), Transform::from_translation(o)));
+        }
+    }
+
+    // rivers: a water ribbon at the water level, a little wider than the channel
+    let one = images.add(depth_pixel(2.2));
+    let river_mat = water_mats.add(crate::terrain::WaterMaterial {
+        base: StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.08, reflectance: 0.3, ..default() },
+        extension: crate::terrain::WaterExt {
+            params: crate::terrain::WaterParams { a: Vec4::new(-1000.0, 1.0e6, 16.0, 0.0), b: Vec4::ZERO },
+            depth: one,
+        },
+    });
+    for rv in &h.rivers {
+        let mut b = Builder::default();
+        let o = Vec3::new(rv.pts[0].x, 0.0, rv.pts[0].y);
+        for i in 0..rv.pts.len() {
+            let d = (rv.pts[(i + 1).min(rv.pts.len() - 1)] - rv.pts[i.saturating_sub(1)]).normalize_or_zero();
+            let side = Vec3::new(-d.y, 0.0, d.x);
+            let c = Vec3::new(rv.pts[i].x, rv.level[i], rv.pts[i].y) - o;
+            let w = rv.width[i] * 0.5 + 1.5;
+            b.pos.push((c - side * w).to_array());
+            b.pos.push((c + side * w).to_array());
+            b.nrm.extend_from_slice(&[[0.0, 1.0, 0.0]; 2]);
+            b.col.extend_from_slice(&[[1.0; 4]; 2]);
+            b.uv.extend_from_slice(&[[0.0, 0.0]; 2]);
+            if i > 0 {
+                let k = (i as u32 - 1) * 2;
+                b.idx.extend_from_slice(&[k, k + 2, k + 1, k + 1, k + 2, k + 3]);
+            }
+        }
+        if let Some(m) = b.mesh() {
+            commands.spawn((HillsEntity, crate::world::MapEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(river_mat.clone()), Transform::from_translation(o), NotShadowCaster));
+        }
+    }
+
+    // the launch site: pampas grass, a parked car, a power pole
+    let mut b = Builder::default();
+    let sp = h.spawn;
+    let mut rng = 12345u32;
+    let mut rand = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        rng as f32 / u32::MAX as f32
+    };
+    let plume = srgb(0.86, 0.8, 0.68);
+    let stalk = srgb(0.55, 0.5, 0.33);
+    let leaf = srgb(0.42, 0.42, 0.25);
+    for _ in 0..120 {
+        let a = rand() * std::f32::consts::TAU;
+        let d = 7.0 + rand() * 45.0;
+        let at = Vec2::new(sp.x, sp.z) + Vec2::new(a.cos(), a.sin()) * d;
+        let g = h.height(at.x, at.y);
+        let base = Vec3::new(at.x, g, at.y) - sp;
+        // a clump: leaves arching out, then tall stalks with plumes
+        for k in 0..10 {
+            let a2 = rand() * std::f32::consts::TAU;
+            let dir = Vec3::new(a2.cos(), 0.0, a2.sin());
+            let side = Vec3::new(-dir.z, 0.0, dir.x) * 0.05;
+            let len = 0.9 + rand() * 0.6;
+            let tip = base + dir * len * 0.8 + Vec3::Y * len * 0.6;
+            b.tri(base - side, base + side, tip, leaf);
+            b.tri(base + side, base - side, tip, leaf);
+            if k < 5 {
+                let lean = dir * (0.2 + rand() * 0.4);
+                let top = base + lean + Vec3::Y * (1.6 + rand() * 0.9);
+                let s2 = Vec3::new(-dir.z, 0.0, dir.x) * 0.012;
+                b.quad(base - s2, base + s2, top + s2, top - s2, stalk);
+                b.quad(base + s2, base - s2, top - s2, top + s2, stalk);
+                // plume: a feathery spindle (two crossed blades)
+                let pl = top + lean * 0.3 + Vec3::Y * 0.55;
+                for w in [Vec3::new(-dir.z, 0.0, dir.x) * 0.09, dir * 0.09] {
+                    b.quad(top - w, top + w, pl + w * 0.3, pl - w * 0.3, plume);
+                    b.quad(top + w, top - w, pl - w * 0.3, pl + w * 0.3, plume);
+                }
+            }
+        }
+    }
+    // a dark SUV parked by the road below the top, and a wooden pole
+    if let Some((_, _, ri)) = h.road_at(Vec2::new(sp.x, sp.z)) {
+        let road = &h.roads[ri];
+        let near = road.pts.iter().min_by(|a, b| a.distance(sp).total_cmp(&b.distance(sp))).copied().unwrap_or(sp);
+        let to = (sp - near).with_y(0.0).normalize_or_zero();
+        let at = near + to * (road.width * 0.5 + 2.5);
+        let g = h.height(at.x, at.z);
+        let yaw = to.x.atan2(to.z) + std::f32::consts::FRAC_PI_2;
+        let c = Vec3::new(at.x, g, at.z) - sp;
+        let body = srgb(0.12, 0.14, 0.16);
+        b.cuboid(c + Vec3::Y * 0.75, Vec3::new(0.95, 0.42, 2.3), yaw, body, body);
+        b.cuboid(c + Vec3::Y * 1.45 - Quat::from_rotation_y(yaw) * Vec3::Z * 0.2, Vec3::new(0.85, 0.32, 1.5), yaw, srgb(0.05, 0.06, 0.07), body);
+        for (x, z) in [(-0.9, 1.4), (0.9, 1.4), (-0.9, -1.4), (0.9, -1.4)] {
+            b.cuboid(c + Quat::from_rotation_y(yaw) * Vec3::new(x, 0.36, z), Vec3::new(0.14, 0.36, 0.36), yaw, srgb(0.02, 0.02, 0.02), srgb(0.02, 0.02, 0.02));
+        }
+        let pole = c + Quat::from_rotation_y(yaw) * Vec3::new(4.0, 0.0, 6.0);
+        b.cuboid(pole + Vec3::Y * 4.5, Vec3::new(0.13, 4.5, 0.13), 0.0, srgb(0.3, 0.24, 0.17), srgb(0.3, 0.24, 0.17));
+        b.cuboid(pole + Vec3::Y * 8.6, Vec3::new(0.08, 0.08, 0.9), yaw, srgb(0.3, 0.24, 0.17), srgb(0.3, 0.24, 0.17));
+    }
+    if let Some(m) = b.mesh() {
+        let mat = mats.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.85, double_sided: true, cull_mode: None, ..default() });
+        commands.spawn((HillsEntity, crate::world::MapEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(mat), Transform::from_translation(sp)));
+    }
+}
+
+/// 1x1 depth texture for the river water (a constant depth).
+fn depth_pixel(depth: f32) -> Image {
+    let v = crate::terrain::f16_bits((depth / 16.0).clamp(0.0, 1.0));
+    let mut img = Image::new(
+        Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        v.to_le_bytes().to_vec(),
+        TextureFormat::R16Float,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = ImageSampler::linear();
+    img
+}
+
+/// Asphalt with markings: left half = motorway (two carriageways, dashed lanes, central
+/// reservation), right half = a two-lane road with a dashed centre line and worn edges.
+fn road_texture() -> Image {
+    const W: usize = 512;
+    const H: usize = 256;
+    let mut levels: Vec<Vec<Vec3>> = vec![(0..W * H)
+        .map(|k| {
+            let (x, y) = (k % W, k / W);
+            let (u, v) = ((x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / H as f32);
+            let grit = 0.85 + 0.15 * perlin(Vec2::new(x as f32, y as f32) * 0.35, 3) + 0.08 * perlin(Vec2::new(x as f32, y as f32) * 0.05, 4);
+            let asphalt = Vec3::new(0.11, 0.11, 0.115) * grit;
+            let white = Vec3::splat(0.75);
+            let mut c = asphalt;
+            if u < 0.5 {
+                let a = u * 2.0; // 0..1 across the motorway
+                let edge = |p: f32, w: f32| (a - p).abs() < w;
+                if edge(0.03, 0.006) || edge(0.97, 0.006) || edge(0.46, 0.005) || edge(0.54, 0.005) {
+                    c = white;
+                }
+                for lane in [0.165, 0.31, 0.69, 0.835] {
+                    if edge(lane, 0.004) && (v * 4.0).fract() < 0.4 {
+                        c = white;
+                    }
+                }
+                if a > 0.47 && a < 0.53 {
+                    c = Vec3::new(0.3, 0.32, 0.28) * grit; // central barrier strip
+                }
+            } else {
+                let a = (u - 0.5) * 2.0;
+                if (a - 0.5).abs() < 0.012 && (v * 2.0).fract() < 0.5 {
+                    c = white * 0.85;
+                }
+                if a < 0.06 || a > 0.94 {
+                    c = asphalt * 1.4 + Vec3::new(0.05, 0.04, 0.02); // crumbling edges
+                }
+            }
+            c
+        })
+        .collect()];
+    let (mut w, mut hgt) = (W, H);
+    while w > 1 && hgt > 1 {
+        let prev = levels.last().unwrap();
+        let (nw, nh) = (w / 2, hgt / 2);
+        let next = (0..nw * nh)
+            .map(|k| {
+                let (x, y) = (k % nw * 2, k / nw * 2);
+                (prev[y * w + x] + prev[y * w + x + 1] + prev[(y + 1) * w + x] + prev[(y + 1) * w + x + 1]) * 0.25
+            })
+            .collect();
+        levels.push(next);
+        w = nw;
+        hgt = nh;
+    }
+    let to8 = |c: f32| {
+        let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        (s.clamp(0.0, 1.0) * 255.0) as u8
+    };
+    let data: Vec<u8> = levels.iter().flatten().flat_map(|c| [to8(c.x), to8(c.y), to8(c.z), 255]).collect();
+    let mut img = Image::new(Extent3d { width: W as u32, height: H as u32, depth_or_array_layers: 1 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+    img.texture_descriptor.mip_level_count = levels.len() as u32;
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 16,
+        ..default()
+    });
+    img
+}

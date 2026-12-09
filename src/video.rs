@@ -208,6 +208,11 @@ fn fps_cap(cfg: Res<Config>, mut last: Local<Option<std::time::Instant>>) {
 struct Freeze {
     until: f32,
     rng: u32,
+    /// While frozen the FPV camera renders into this tiny throwaway image, so the video texture
+    /// keeps the last frame. (Deactivating the camera instead would leave a frame with no 3D view
+    /// at all, which Bevy's atmosphere environment probe can't handle.)
+    sink: Option<Handle<Image>>,
+    sunk: bool,
 }
 
 fn digital_freeze(
@@ -218,7 +223,9 @@ fn digital_freeze(
     tour: Option<Res<crate::tour::TourArgs>>,
     state: Res<State<crate::menu::AppState>>,
     mut freeze: ResMut<Freeze>,
-    mut cam: Query<&mut Camera, With<crate::hud::FpvCamera>>,
+    mut cam: Query<(&mut Camera, &mut bevy::camera::RenderTarget), With<crate::hud::FpvCamera>>,
+    target: Res<VideoTarget>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     if tour.is_some() {
         return; // the tour records with its own camera
@@ -249,12 +256,17 @@ fn digital_freeze(
         }
     }
     // no FPV rendering on the main menu
-    let active = !frozen && *state.get() == crate::menu::AppState::Flying;
-    for mut c in &mut cam {
+    let active = *state.get() == crate::menu::AppState::Flying;
+    let sink = freeze.sink.get_or_insert_with(|| images.add(Image::new_target_texture(8, 8, TextureFormat::Rgba8UnormSrgb, None))).clone();
+    for (mut c, mut rt) in &mut cam {
         if c.is_active != active {
             c.is_active = active;
         }
+        if frozen != freeze.sunk {
+            *rt = bevy::camera::RenderTarget::Image(if frozen { sink.clone() } else { target.0.clone() }.into());
+        }
     }
+    freeze.sunk = frozen;
 }
 
 /// Digital: render at the window's real resolution times `digital_scale` (so the HD picture is

@@ -86,6 +86,89 @@ pub struct QuadConfig {
     pub ducted: bool,
     /// FPV camera position relative to the centre of mass [right, up, forward(-Z)] (m).
     pub camera_offset: [f32; 3],
+    /// Fixed wing: when set, this craft flies on wings (plane.rs) instead of four rotors.
+    pub wing: Option<WingConfig>,
+}
+
+/// A fixed-wing airframe and its flight controller (INAV-like). Coefficients are the usual
+/// nondimensional stability derivatives (per radian; rates normalised by b/2V or c/2V).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct WingConfig {
+    /// Wingspan (m) and wing area (m^2).
+    pub span: f32,
+    pub area: f32,
+    /// Lift: zero-alpha lift, lift slope, stall angle (deg). Drag: parasitic, Oswald efficiency.
+    pub cl0: f32,
+    pub cl_alpha: f32,
+    pub stall_deg: f32,
+    pub cd0: f32,
+    pub oswald: f32,
+    /// Prop: static thrust at full throttle (N) and the speed at which it falls to zero (m/s).
+    pub static_thrust: f32,
+    pub pitch_speed: f32,
+    /// Static stability: pitch (cm_alpha < 0), weathercock (cn_beta > 0), dihedral (cl_beta < 0),
+    /// side force (cy_beta < 0), and the pitching moment at zero alpha (sets the trim speed).
+    pub cm0: f32,
+    pub cm_alpha: f32,
+    pub cn_beta: f32,
+    pub cl_beta: f32,
+    pub cy_beta: f32,
+    /// Rotation damping: roll, pitch, yaw.
+    pub cl_p: f32,
+    pub cm_q: f32,
+    pub cn_r: f32,
+    /// Moment coefficient at full control deflection: ailerons, elevator, rudder.
+    pub roll_power: f32,
+    pub pitch_power: f32,
+    pub yaw_power: f32,
+    /// Servo time constant (s).
+    pub servo_tau: f32,
+    /// ACRO rates at full stick (deg/s) [roll, pitch, yaw] and expo.
+    pub rates: [f32; 3],
+    pub expo: f32,
+    /// ANGLE mode limits (deg): bank, pitch.
+    pub max_bank: f32,
+    pub max_pitch: f32,
+    /// Hand launch: throw speed (m/s).
+    pub launch_speed: f32,
+    /// Gusty air: turbulence strength (m/s rms).
+    pub turbulence: f32,
+}
+
+impl Default for WingConfig {
+    fn default() -> Self {
+        // AtomRC Dolphin: 845 mm span, 15.24 dm^2, ~1.15 kg on a 4S 21700 Li-ion pack.
+        Self {
+            span: 0.845,
+            area: 0.1524,
+            cl0: 0.12,
+            cl_alpha: 4.4,
+            stall_deg: 14.0,
+            cd0: 0.032,
+            oswald: 0.8,
+            static_thrust: 15.0,
+            pitch_speed: 46.0,
+            cm0: 0.02,
+            cm_alpha: -0.5,
+            cn_beta: 0.08,
+            cl_beta: -0.05,
+            cy_beta: -0.6,
+            cl_p: -0.45,
+            cm_q: -7.0,
+            cn_r: -0.14,
+            roll_power: 0.085,
+            pitch_power: 0.11,
+            yaw_power: 0.035,
+            servo_tau: 0.035,
+            rates: [320.0, 180.0, 60.0],
+            expo: 0.35,
+            max_bank: 55.0,
+            max_pitch: 30.0,
+            launch_speed: 11.0,
+            turbulence: 0.5,
+        }
+    }
 }
 
 impl Default for QuadConfig {
@@ -120,6 +203,7 @@ impl Default for QuadConfig {
             max_rpm: 50_000.0,
             ducted: true,
             camera_offset: [0.0, 0.012, -0.018],
+            wing: None,
         }
     }
 }

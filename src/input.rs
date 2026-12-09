@@ -97,7 +97,8 @@ fn read_input(
     let menu_open = menu.is_some_and(|m| m.0);
     let ic = &cfg.input;
     let reset_key = keys.just_pressed(KeyCode::KeyR) && !menu_open;
-    let mut key_angle = kb.angle_mode.unwrap_or(cfg.angle.start_in_angle);
+    // planes start self-levelling on the keyboard (ACRO on arrow keys is a handful)
+    let mut key_angle = kb.angle_mode.unwrap_or(cfg.angle.start_in_angle || cfg.quad.wing.is_some());
     if keys.just_pressed(KeyCode::KeyM) {
         key_angle = !key_angle;
     }

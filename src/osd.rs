@@ -401,13 +401,14 @@ fn draw_osd(
             g.text(x, y, &v);
         }
         let gates = course.as_ref().map_or(0, |c| c.gates.len());
-        if let Some((x, y)) = el("gate") {
+        // race elements only on maps with a course
+        if let Some((x, y)) = el("gate").filter(|_| gates > 0) {
             g.text(x, y, format!("GATE {}/{}", race.next_gate + 1, gates).as_bytes());
         }
-        if let Some((x, y)) = el("lap_time") {
+        if let Some((x, y)) = el("lap_time").filter(|_| gates > 0) {
             g.text(x, y, format!("LAP {}", fmt_lap(race.lap_start.map(|s| (race.sim_time - s) as f32))).as_bytes());
         }
-        if let Some((x, y)) = el("best_lap") {
+        if let Some((x, y)) = el("best_lap").filter(|_| gates > 0) {
             g.text(x, y, format!("BEST {}", fmt_lap(race.best_lap)).as_bytes());
         }
 

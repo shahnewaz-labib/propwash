@@ -25,6 +25,10 @@ use std::sync::Arc;
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct TerrainDef {
+    /// "coast" (this file) or "hills" (hills.rs: a whole stretch of coast with hills, rivers,
+    /// roads and villages, streamed in levels of detail).
+    pub style: String,
+    pub hills: crate::hills::HillsDef,
     pub seed: u32,
     /// Half-size of the terrain around `center` (m). Mountains a few km away need a few km.
     pub extent: f32,
@@ -52,6 +56,8 @@ pub struct TerrainDef {
 impl Default for TerrainDef {
     fn default() -> Self {
         Self {
+            style: "coast".into(),
+            hills: Default::default(),
             seed: 1,
             extent: 9000.0,
             center: [0.0, 0.0],
@@ -85,11 +91,18 @@ pub struct RockDef {
 pub struct AtmosphereDef {
     /// Camera exposure (EV100). ~13-15 for full daylight.
     pub exposure: f32,
+    /// How far sun shadows reach (m), and the first cascade's far end.
+    pub shadow_distance: f32,
+    pub first_cascade: f32,
+    /// Extra haze (aerosols) on top of the clear-air atmosphere: 1 = clear, more = hazier.
+    pub haze: f32,
+    /// With haze: how far you can see (m) before things fade into it.
+    pub visibility: f32,
 }
 
 impl Default for AtmosphereDef {
     fn default() -> Self {
-        Self { exposure: 13.5 }
+        Self { exposure: 13.5, shadow_distance: 350.0, first_cascade: 4.0, haze: 1.0, visibility: 30_000.0 }
     }
 }
 
@@ -97,7 +110,7 @@ impl Default for AtmosphereDef {
 // Noise
 // ---------------------------------------------------------------------------
 
-fn hash(ix: i32, iy: i32, seed: u32) -> u32 {
+pub(crate) fn hash(ix: i32, iy: i32, seed: u32) -> u32 {
     let mut h = (ix as u32).wrapping_mul(0x8da6_b343) ^ (iy as u32).wrapping_mul(0xd816_3841) ^ seed.wrapping_mul(0xcb1a_b31f);
     h ^= h >> 13;
     h = h.wrapping_mul(0x5bd1_e995);
@@ -110,7 +123,7 @@ fn grad(h: u32) -> Vec2 {
 }
 
 /// Gradient noise, roughly -0.7..0.7.
-fn perlin(p: Vec2, seed: u32) -> f32 {
+pub(crate) fn perlin(p: Vec2, seed: u32) -> f32 {
     let i = p.floor();
     let f = p - i;
     let (ix, iy) = (i.x as i32, i.y as i32);
@@ -123,7 +136,7 @@ fn perlin(p: Vec2, seed: u32) -> f32 {
 }
 
 /// Fractal noise, roughly -1..1.
-fn fbm(p: Vec2, octaves: u32, seed: u32) -> f32 {
+pub(crate) fn fbm(p: Vec2, octaves: u32, seed: u32) -> f32 {
     let (mut sum, mut amp, mut freq, mut norm) = (0.0, 1.0, 1.0, 0.0);
     for o in 0..octaves {
         sum += perlin(p * freq + Vec2::splat(o as f32 * 17.3), seed.wrapping_add(o * 101)) * amp;
@@ -135,7 +148,7 @@ fn fbm(p: Vec2, octaves: u32, seed: u32) -> f32 {
 }
 
 /// Ridged multifractal, 0..1: sharp crests like eroded mountain ridges.
-fn ridged(p: Vec2, octaves: u32, seed: u32) -> f32 {
+pub(crate) fn ridged(p: Vec2, octaves: u32, seed: u32) -> f32 {
     let (mut sum, mut amp, mut freq, mut weight, mut norm) = (0.0, 1.0, 1.0, 1.0, 0.0);
     for o in 0..octaves {
         let n = 1.0 - (perlin(p * freq + Vec2::splat(o as f32 * 31.7), seed.wrapping_add(o * 59)) * 1.4).abs();
@@ -149,7 +162,7 @@ fn ridged(p: Vec2, octaves: u32, seed: u32) -> f32 {
     sum / norm
 }
 
-fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -162,11 +175,16 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 #[derive(Clone, Debug)]
 pub struct Terrain {
     pub def: TerrainDef,
+    pub hills: Option<Arc<crate::hills::Hills>>,
 }
 
 impl Terrain {
-    pub fn new(def: TerrainDef) -> Self {
-        Self { def }
+    pub fn new(mut def: TerrainDef) -> Self {
+        let hills = (def.style == "hills").then(|| Arc::new(crate::hills::Hills::new(def.hills.clone())));
+        if hills.is_some() {
+            def.sea_level = 0.0;
+        }
+        Self { def, hills }
     }
 
     pub fn sea_level(&self) -> f32 {
@@ -184,6 +202,9 @@ impl Terrain {
     }
 
     pub fn height(&self, x: f32, z: f32) -> f32 {
+        if let Some(h) = &self.hills {
+            return h.height(x, z);
+        }
         let d = &self.def;
         let s = d.seed;
         let p = Vec2::new(x, z);
@@ -312,6 +333,22 @@ impl Terrain {
     /// Sphere vs ground (and the sea surface: the water is as hard as the ground for a whoop).
     pub fn sphere_contact(&self, p: Vec3, radius: f32) -> Option<(Vec3, f32)> {
         let h = self.height(p.x, p.z);
+        if let Some(hl) = &self.hills {
+            // trees and houses stand up to ~30 m above the ground
+            if p.y - radius < h + 32.0 {
+                let ground = self.ground_contact(p, radius, h);
+                let obj = hl.object_contact(p, radius);
+                return match (ground, obj) {
+                    (Some(a), Some(b)) => Some(if a.1 > b.1 { a } else { b }),
+                    (a, b) => a.or(b),
+                };
+            }
+            return None;
+        }
+        self.ground_contact(p, radius, h)
+    }
+
+    fn ground_contact(&self, p: Vec3, radius: f32, h: f32) -> Option<(Vec3, f32)> {
         if p.y - radius > h + 0.5 && p.y - radius > self.def.sea_level {
             return None; // quick reject
         }
@@ -502,7 +539,7 @@ const DEPTH_MAX: f32 = 16.0;
 pub struct WaterParams {
     /// x = sea level, y = depth map reach (m), z = depth map max depth (m), w = unused
     pub a: Vec4,
-    /// xy = depth map centre (world xz)
+    /// xy = depth map centre (world xz), z = reach along z if different from x (0 = same)
     pub b: Vec4,
 }
 
@@ -527,7 +564,7 @@ impl MaterialExtension for WaterExt {
 pub type WaterMaterial = ExtendedMaterial<StandardMaterial, WaterExt>;
 
 /// f32 -> IEEE half (for values in 0..1: no infinities or NaNs to care about).
-fn f16_bits(v: f32) -> u16 {
+pub(crate) fn f16_bits(v: f32) -> u16 {
     if v <= 6.1e-5 {
         return 0;
     }
@@ -538,21 +575,26 @@ fn f16_bits(v: f32) -> u16 {
 }
 
 fn depth_map(t: &Terrain) -> Image {
-    let (cx, cz) = (t.def.center[0], t.def.center[1]);
-    let res = DEPTH_RES as usize;
+    depth_map_rect(t, Vec2::new(t.def.center[0], t.def.center[1]), Vec2::splat(DEPTH_REACH), DEPTH_RES, DEPTH_RES)
+}
+
+/// Water depth over a rectangle (centre, half extents) at w x h texels.
+fn depth_map_rect(t: &Terrain, centre: Vec2, reach: Vec2, w: u32, h: u32) -> Image {
+    let (cx, cz) = (centre.x, centre.y);
+    let (resx, res) = (w as usize, h as usize);
     let rows: Vec<usize> = (0..res).collect();
     let threads = std::thread::available_parallelism().map_or(4, |v| v.get());
-    let mut data = vec![0u16; res * res];
+    let mut data = vec![0u16; resx * res];
     std::thread::scope(|scope| {
-        for (k, part) in data.chunks_mut(res * res.div_ceil(threads)).enumerate() {
+        for (k, part) in data.chunks_mut(resx * res.div_ceil(threads)).enumerate() {
             let rows = &rows;
             let first = k * res.div_ceil(threads);
             scope.spawn(move || {
-                for (r, row) in part.chunks_mut(res).enumerate() {
+                for (r, row) in part.chunks_mut(resx).enumerate() {
                     let y = rows[first + r];
                     for (x, px) in row.iter_mut().enumerate() {
-                        let wx = cx + ((x as f32 + 0.5) / res as f32 * 2.0 - 1.0) * DEPTH_REACH;
-                        let wz = cz + ((y as f32 + 0.5) / res as f32 * 2.0 - 1.0) * DEPTH_REACH;
+                        let wx = cx + ((x as f32 + 0.5) / resx as f32 * 2.0 - 1.0) * reach.x;
+                        let wz = cz + ((y as f32 + 0.5) / res as f32 * 2.0 - 1.0) * reach.y;
                         let depth = t.sea_level() - t.height(wx, wz);
                         *px = f16_bits((depth / DEPTH_MAX).clamp(0.0, 1.0));
                     }
@@ -562,7 +604,7 @@ fn depth_map(t: &Terrain) -> Image {
     });
     let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
     let mut img = Image::new(
-        Extent3d { width: DEPTH_RES, height: DEPTH_RES, depth_or_array_layers: 1 },
+        Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         TextureDimension::D2,
         bytes,
         TextureFormat::R16Float,
@@ -593,9 +635,11 @@ pub struct TerrainPlugin;
 impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "shaders/water.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/land.wesl");
         app.add_plugins(MaterialPlugin::<WaterMaterial>::default())
+            .add_plugins(MaterialPlugin::<crate::hills_render::LandMaterial>::default())
             .init_resource::<Outdoor>()
-            .add_systems(Update, (spawn_outdoor, apply_sky_to_cameras, swell));
+            .add_systems(Update, (spawn_outdoor, apply_sky_to_cameras, swell, crate::hills_render::stream.after(spawn_outdoor)));
     }
 }
 
@@ -608,6 +652,7 @@ fn spawn_outdoor(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut water_mats: ResMut<Assets<WaterMaterial>>,
+    mut land_mats: ResMut<Assets<crate::hills_render::LandMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut media: ResMut<Assets<ScatteringMedium>>,
 ) {
@@ -618,11 +663,39 @@ fn spawn_outdoor(
     for e in &old {
         commands.entity(e).despawn();
     }
-    if outdoor.atmosphere.is_some() {
-        commands.spawn((TerrainEntity, Atmosphere::earth(media.add(ScatteringMedium::default()))));
+    commands.remove_resource::<crate::hills_render::HillsStream>();
+    if let Some(a) = &outdoor.atmosphere {
+        let mut medium = ScatteringMedium::default();
+        if a.haze > 1.0 {
+            // humid, hazy air: more (bright, forward scattering) aerosol
+            if let Some(mie) = medium.terms.get_mut(1) {
+                mie.scattering = Vec3::splat(3.996e-6 * a.haze);
+                mie.absorption = Vec3::splat(0.444e-6 * a.haze);
+            }
+        }
+        commands.spawn((TerrainEntity, Atmosphere::earth(media.add(medium))));
         commands.insert_resource(DirectionalLightShadowMap { size: 4096 });
     }
     let Some(t) = outdoor.terrain.clone() else { return };
+    if let Some(h) = t.hills.clone() {
+        crate::hills_render::spawn_hills(&mut commands, h.clone(), &mut meshes, &mut mats, &mut land_mats, &mut water_mats, &mut images);
+        // the sea: depth over the coastal strip for the shallows and the surf
+        let cz = h.def.center[1] as f32;
+        let half_z = h.def.size as f32 * 0.5;
+        let cx = h.coast_distance(Vec2::new(0.0, cz)) * -1.0 + 0.0;
+        let centre = Vec2::new(cx - 300.0, cz);
+        let depth = images.add(depth_map_rect(&t, centre, Vec2::new(700.0, half_z), 512, 8192));
+        let water = water_mats.add(WaterMaterial {
+            base: StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.06, reflectance: 0.35, ..default() },
+            extension: WaterExt {
+                params: WaterParams { a: Vec4::new(0.0, 700.0, DEPTH_MAX, 0.0), b: Vec4::new(centre.x, centre.y, half_z, 0.0) },
+                depth,
+            },
+        });
+        let sheet = meshes.add(Plane3d::default().mesh().size(160_000.0, 160_000.0).subdivisions(800));
+        commands.spawn((TerrainEntity, Water, crate::world::MapEntity, Mesh3d(sheet), MeshMaterial3d(water), Transform::from_xyz(centre.x - 40_000.0, 0.0, cz), NotShadowCaster));
+        return;
+    }
     let t0 = std::time::Instant::now();
     let ground = mats.add(StandardMaterial {
         base_color: Color::WHITE,
@@ -677,14 +750,14 @@ fn swell(time: Res<Time>, outdoor: Res<Outdoor>, mut q: Query<&mut Transform, Wi
 }
 
 /// The sun for real-time lit maps: shadows in cascades tuned for a whoop's eye view.
-pub fn sun_bundle(dir: Vec3, illuminance: f32, color: Color) -> impl Bundle {
+pub fn sun_bundle(dir: Vec3, illuminance: f32, color: Color, first_cascade: f32, shadow_distance: f32) -> impl Bundle {
     (
         DirectionalLight { illuminance, color, shadow_maps_enabled: true, shadow_depth_bias: 0.05, shadow_normal_bias: 2.0, ..default() },
         CascadeShadowConfigBuilder {
             num_cascades: 4,
             minimum_distance: 0.05,
-            first_cascade_far_bound: 4.0,
-            maximum_distance: 350.0,
+            first_cascade_far_bound: first_cascade,
+            maximum_distance: shadow_distance,
             overlap_proportion: 0.25,
         }
         .build(),
@@ -710,17 +783,27 @@ fn apply_sky_to_cameras(
                     bevy::camera::Exposure { ev100: a.exposure },
                     bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
                 ));
+                if a.haze > 1.0 {
+                    // humid sea air: distant ridges fade into a pale blue haze
+                    commands.entity(e).insert(DistanceFog {
+                        color: Color::srgb(0.6, 0.68, 0.78),
+                        directional_light_color: Color::srgba(1.0, 0.93, 0.8, 0.6),
+                        directional_light_exponent: 10.0,
+                        falloff: FogFalloff::from_visibility(a.visibility),
+                    });
+                }
             }
             if let Projection::Perspective(p) = proj.as_mut() {
-                if p.far < 50_000.0 {
-                    p.far = 60_000.0;
+                let far = if a.haze > 1.0 { 120_000.0 } else { 60_000.0 };
+                if p.far < far * 0.8 {
+                    p.far = far;
                 }
             }
         } else {
             if has {
                 commands
                     .entity(e)
-                    .remove::<(bevy::pbr::AtmosphereSettings, AtmosphereEnvironmentMapLight, bevy::camera::Hdr)>()
+                    .remove::<(bevy::pbr::AtmosphereSettings, AtmosphereEnvironmentMapLight, bevy::camera::Hdr, DistanceFog)>()
                     .insert((bevy::camera::Exposure::default(), bevy::core_pipeline::tonemapping::Tonemapping::default()));
             }
             if let Projection::Perspective(p) = proj.as_mut() {

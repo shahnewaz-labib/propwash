@@ -29,8 +29,8 @@ pub struct QuadState {
     /// Average motor output (for OSD / sound / battery).
     pub motor: f32,
     /// Rate-PID integrator and previous gyro reading (body axes).
-    pid_i: Vec3,
-    prev_omega: Vec3,
+    pub(crate) pid_i: Vec3,
+    pub(crate) prev_omega: Vec3,
     pub armed: bool,
     /// Turtle mode ("crash flip"): props reversed to flip the quad back over.
     pub turtle: bool,
@@ -48,15 +48,29 @@ pub struct QuadState {
     /// Current propwash intensity 0..1 (for the OSD / debugging).
     pub propwash: f32,
     /// Band-pass filter state per body axis (low, band) shaping the wash turbulence.
-    wash_filter: [[f32; 2]; 3],
-    rng: u32,
+    pub(crate) wash_filter: [[f32; 2]; 3],
+    pub(crate) rng: u32,
+    /// Fixed wing: control surfaces [aileron, elevator, rudder] -1..1, airspeed (m/s), the air's
+    /// own movement (gusts), and whether the plane is still in your hand waiting to be thrown.
+    pub surfaces: Vec3,
+    pub airspeed: f32,
+    pub gust: Vec3,
+    pub held: bool,
+    /// Seconds since the hand launch while launch mode is still holding the climb (< 0 = off).
+    pub launch: f32,
 }
 
 impl QuadState {
-    /// Fresh quad sitting on the floor at the map's spawn point.
-    pub fn at_spawn(map: &MapInfo, radius: f32) -> Self {
-        let pos = map.spawn + Vec3::Y * (radius + 0.001);
-        Self { pos, prev_pos: pos, rot: Quat::from_rotation_y(map.spawn_yaw.to_radians()), ..default() }
+    /// Fresh quad sitting on the floor at the map's spawn point (a plane: in your hand, ready
+    /// to throw).
+    pub fn at_spawn(map: &MapInfo, cfg: &crate::config::QuadConfig) -> Self {
+        let yaw = Quat::from_rotation_y(map.spawn_yaw.to_radians());
+        if cfg.wing.is_some() {
+            let pos = map.spawn + Vec3::Y * 1.6;
+            return Self { pos, prev_pos: pos, rot: yaw * Quat::from_rotation_x(8f32.to_radians()), held: true, ..default() };
+        }
+        let pos = map.spawn + Vec3::Y * (cfg.radius + 0.001);
+        Self { pos, prev_pos: pos, rot: yaw, ..default() }
     }
 }
 
@@ -86,6 +100,11 @@ impl Default for QuadState {
             propwash: 0.0,
             wash_filter: [[0.0; 2]; 3],
             rng: 0x9E37_79B9,
+            surfaces: Vec3::ZERO,
+            airspeed: 0.0,
+            gust: Vec3::ZERO,
+            held: false,
+            launch: -1.0,
         }
     }
 }
@@ -147,6 +166,9 @@ fn step_physics(
 
 /// Pure physics tick, separated from the ECS so it can be unit-tested.
 pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Colliders, dt: f32) {
+    if let Some(w) = &cfg.quad.wing {
+        return crate::plane::step(q, cfg, w, sticks, colliders, dt);
+    }
     let qc = &cfg.quad;
     let rc = &cfg.rates;
     q.prev_pos = q.pos;
@@ -398,7 +420,7 @@ pub fn mix(throttle: f32, u: Vec3) -> [f32; 4] {
 }
 
 /// Uniform noise in -1..1 (xorshift32), deterministic so tests are reproducible.
-fn next_noise(state: &mut u32) -> f32 {
+pub(crate) fn next_noise(state: &mut u32) -> f32 {
     let mut x = *state;
     x ^= x << 13;
     x ^= x >> 17;
@@ -450,7 +472,7 @@ fn handle_reset(
     // R, a new map, or falling off the edge of an outdoor map.
     if sticks.reset || map.is_changed() || q.pos.y < -20.0 {
         let crashes = if map.is_changed() { 0 } else { q.crashes };
-        *q = QuadState { crashes, ..QuadState::at_spawn(&map, cfg.quad.radius) };
+        *q = QuadState { crashes, ..QuadState::at_spawn(&map, &cfg.quad) };
         race.next_gate = 0;
         race.lap_start = None;
         kb.armed = false;

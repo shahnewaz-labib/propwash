@@ -87,7 +87,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let V = to_eye / max(dist, 1e-4);
 
     // Water depth under this point (the swell moves the surface a few cm).
-    let duv = (p - water.b.xy) / water.a.y * 0.5 + 0.5;
+    let reach = vec2<f32>(water.a.y, select(water.a.y, water.b.z, water.b.z > 0.0));
+    let duv = (p - water.b.xy) / reach * 0.5 + 0.5;
     var depth = water.a.z;
     if (all(duv > vec2<f32>(0.0)) && all(duv < vec2<f32>(1.0))) {
         depth = textureSampleLevel(depth_tex, depth_samp, duv, 0.0).r * water.a.z;

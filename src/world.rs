@@ -320,6 +320,11 @@ pub fn parse_map_file(path: &str) -> Result<MapFile, String> {
     let mut map: MapFile = toml::from_str(&text).map_err(|e| e.to_string())?;
     if let Some(def) = map.terrain.clone() {
         let t = crate::terrain::Terrain::new(def);
+        // Hills maps pick their own launch hill: spawn and pilot are relative to it.
+        if let Some(h) = &t.hills {
+            map.spawn = [map.spawn[0] + h.spawn.x, map.spawn[1] + h.spawn.z];
+            map.pilot = [map.pilot[0] + h.spawn.x, map.pilot[1], map.pilot[2] + h.spawn.z];
+        }
         // On terrain maps the spawn and pilot heights are above the ground.
         map.spawn_height += t.height(map.spawn[0], map.spawn[1]);
         map.pilot[1] += t.height(map.pilot[0], map.pilot[2]);
@@ -696,7 +701,8 @@ pub fn spawn_map(
         }
     }
     if let (Some(s), true) = (&map.sun, realtime) {
-        commands.spawn((MapEntity, crate::terrain::sun_bundle(s.dir(), s.illuminance, Color::srgb(s.color[0], s.color[1], s.color[2]))));
+        let a = map.atmosphere.clone().unwrap_or_default();
+        commands.spawn((MapEntity, crate::terrain::sun_bundle(s.dir(), s.illuminance, Color::srgb(s.color[0], s.color[1], s.color[2]), a.first_cascade, a.shadow_distance)));
     } else if let Some(s) = &map.sun {
         commands.spawn((
             MapEntity,

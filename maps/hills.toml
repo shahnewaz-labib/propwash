@@ -1,0 +1,29 @@
+# Black Sea hills: a long pebble beach and a seaside town on a narrow coastal plain, forested
+# foothills dotted with villages and tea terraces, a river winding out of the mountains under a
+# motorway viaduct, and snowy peaks far behind in the haze. 20 km of country to fly a plane over.
+# Physically based sky, real-time sun and shadows. See maps/README.md for the format.
+
+name = "Black Sea Hills"
+# hills maps pick their own launch hill: spawn and pilot are offsets from it
+spawn = [0.0, 0.0]
+spawn_yaw = -90.0           # facing east, into the hills and the morning sun
+pilot = [2.0, 1.7, 3.0]
+
+[terrain]
+style = "hills"
+
+[terrain.hills]
+seed = 3
+
+[atmosphere]
+exposure = 14.2
+shadow_distance = 1800.0
+first_cascade = 25.0
+haze = 3.0
+visibility = 22000.0
+
+[sun]
+elevation = 30.0
+azimuth = 120.0             # east-south-east: morning
+illuminance = 120000.0
+color = [1.0, 0.95, 0.86]

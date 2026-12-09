@@ -18,7 +18,7 @@ pub struct Drone {
     pub size: f32,
 }
 
-pub fn all() -> [Drone; 2] {
+pub fn all() -> [Drone; 3] {
     [
         Drone {
             id: "meteor75",
@@ -57,6 +57,25 @@ pub fn all() -> [Drone; 2] {
             uptilt: 30.0,
             quad: five_inch,
             size: 0.33,
+        },
+        Drone {
+            id: "dolphin",
+            name: "AtomRC Dolphin",
+            short: "AtomRC Dolphin (wing)",
+            craft: "DOLPHIN",
+            blurb: "845 mm FPV plane, pusher prop and V-tail. Hand launch: arm, full throttle, it's thrown. ANGLE mode banks and turns for you.",
+            specs: &[
+                ("Class", "fixed wing, 845 mm span"),
+                ("Weight", "1150 g with battery"),
+                ("Motor", "2806.5 1800KV pusher"),
+                ("Prop", "7x4.5 2-blade"),
+                ("Battery", "4S 5000 mAh 21700 Li-ion"),
+                ("Speed", "cruise 65 km/h, top ~110"),
+                ("Flight time", "40+ min"),
+            ],
+            uptilt: 0.0,
+            quad: dolphin,
+            size: 0.85,
         },
     ]
 }
@@ -121,6 +140,30 @@ fn five_inch() -> QuadConfig {
         max_rpm: 30_000.0,
         ducted: false,
         camera_offset: [0.0, 0.02, -0.065],
+        wing: None,
+    }
+}
+
+/// AtomRC Dolphin on 4S 21700 Li-ion: 1.15 kg, 2806.5 1800KV on a 7x4.5 pusher.
+fn dolphin() -> QuadConfig {
+    QuadConfig {
+        mass: 1.15,
+        motor_tau: 0.12,
+        motor_idle: 0.0,
+        radius: 0.2,
+        restitution: 0.15,
+        battery_mah: 5000.0,
+        cells: 4,
+        max_current: 48.0,
+        internal_resistance: 0.07,
+        propwash: 0.0,
+        inertia: [0.026, 0.021, 0.045],
+        small_angle: 180.0,
+        max_rpm: 21_000.0,
+        ducted: false,
+        camera_offset: [0.0, 0.035, -0.3],
+        wing: Some(crate::config::WingConfig::default()),
+        ..QuadConfig::default()
     }
 }
 
@@ -141,6 +184,7 @@ fn mat(mats: &mut Assets<StandardMaterial>, c: Color, rough: f32, metal: f32) ->
 pub fn spawn_model(id: &str, parent: &mut ChildSpawnerCommands, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, blades: bool) {
     match id {
         "5inch" => five_inch_model(parent, meshes, mats, blades),
+        "dolphin" => dolphin_model(parent, meshes, mats, blades),
         _ => whoop_model(parent, meshes, mats, blades),
     }
 }
@@ -149,20 +193,21 @@ fn props(
     parent: &mut ChildSpawnerCommands,
     meshes: &mut Assets<Mesh>,
     mats: &mut Assets<StandardMaterial>,
-    centres: [Vec3; 4],
+    centres: &[Vec3],
     radius: f32,
     color: Color,
     blades: bool,
+    nblades: usize,
 ) {
     let disc_mat = mats.add(StandardMaterial { base_color: color.with_alpha(0.35), alpha_mode: AlphaMode::Blend, perceptual_roughness: 0.6, ..default() });
     let blade_mat = mat(mats, color, 0.45, 0.0);
     let blade = meshes.add(Cuboid::new(radius * 0.95, radius * 0.012 + 0.0008, radius * 0.2));
     let disc = meshes.add(Cylinder::new(radius, 0.001));
-    for (i, c) in centres.into_iter().enumerate() {
+    for (i, &c) in centres.iter().enumerate() {
         if blades {
             parent.spawn((Prop(i), Transform::from_translation(c), Visibility::default())).with_children(|p| {
-                for k in 0..3 {
-                    let a = k as f32 * std::f32::consts::TAU / 3.0;
+                for k in 0..nblades {
+                    let a = k as f32 * std::f32::consts::TAU / nblades as f32;
                     let dir = Vec3::new(a.cos(), 0.0, a.sin());
                     p.spawn((
                         Mesh3d(blade.clone()),
@@ -195,7 +240,7 @@ fn whoop_model(parent: &mut ChildSpawnerCommands, meshes: &mut Assets<Mesh>, mat
         parent.spawn((Mesh3d(meshes.add(Torus::new(0.017, 0.0195))), MeshMaterial3d(duct.clone()), Transform::from_translation(c).with_scale(Vec3::new(1.0, 2.6, 1.0))));
         parent.spawn((Mesh3d(meshes.add(Cylinder::new(0.0045, 0.006))), MeshMaterial3d(motor.clone()), Transform::from_translation(c - Vec3::Y * 0.002)));
     }
-    props(parent, meshes, mats, centres.map(|c| c + Vec3::Y * 0.002), 0.0175, Color::srgb(0.9, 0.9, 0.95), blades);
+    props(parent, meshes, mats, &centres.map(|c| c + Vec3::Y * 0.002), 0.0175, Color::srgb(0.9, 0.9, 0.95), blades, 3);
 }
 
 fn five_inch_model(parent: &mut ChildSpawnerCommands, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, blades: bool) {
@@ -233,5 +278,86 @@ fn five_inch_model(parent: &mut ChildSpawnerCommands, meshes: &mut Assets<Mesh>,
         parent.spawn((Mesh3d(meshes.add(Cylinder::new(0.014, 0.012))), MeshMaterial3d(bell.clone()), Transform::from_translation(c + Vec3::Y * 0.009)));
         parent.spawn((Mesh3d(meshes.add(Cylinder::new(0.0145, 0.004))), MeshMaterial3d(alu.clone()), Transform::from_translation(c + Vec3::Y * 0.004)));
     }
-    props(parent, meshes, mats, centres.map(|c| c + Vec3::Y * 0.019), 0.065, Color::srgb(0.95, 0.2, 0.55), blades);
+    props(parent, meshes, mats, &centres.map(|c| c + Vec3::Y * 0.019), 0.065, Color::srgb(0.95, 0.2, 0.55), blades, 3);
+}
+
+/// A thin wing/tail panel: trapezoid planform with a rounded-ish section (a flattened box with
+/// bevelled edges is enough at FPV distances). Spans along +X from the root, chord along Z.
+fn panel(span: f32, root: f32, tip: f32, thick: f32, sweep: f32) -> Mesh {
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    let lead = |x: f32| -x * sweep.tan();
+    // section points (z offset fraction of chord, y fraction of thickness): leading edge rounded
+    let section = [(0.0, 0.0), (0.06, 0.45), (0.3, 0.5), (0.7, 0.3), (1.0, 0.0), (0.7, -0.15), (0.3, -0.3), (0.06, -0.3)];
+    let mut pos = Vec::new();
+    let mut idx = Vec::new();
+    for (k, x) in [0.0, span].into_iter().enumerate() {
+        let chord = if k == 0 { root } else { tip };
+        let z0 = lead(x) - chord * 0.35;
+        for (fz, fy) in section {
+            pos.push([x, fy * thick * if k == 0 { 1.0 } else { 0.7 }, z0 + fz * chord]);
+        }
+    }
+    let n = section.len() as u32;
+    for i in 0..n {
+        let j = (i + 1) % n;
+        idx.extend_from_slice(&[i, j, n + i, j, n + j, n + i]);
+    }
+    for i in 1..n - 1 {
+        idx.extend_from_slice(&[0, i + 1, i, n, n + i, n + i + 1]);
+    }
+    let mut m = Mesh::new(PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default());
+    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+    m.insert_indices(Indices::U32(idx));
+    m.duplicate_vertices();
+    m.compute_flat_normals();
+    m
+}
+
+fn dolphin_model(parent: &mut ChildSpawnerCommands, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, blades: bool) {
+    let foam = mat(mats, Color::srgb(0.9, 0.9, 0.88), 0.8, 0.0);
+    let grey = mat(mats, Color::srgb(0.3, 0.32, 0.35), 0.7, 0.0);
+    let accent = mat(mats, Color::srgb(0.95, 0.35, 0.05), 0.6, 0.0);
+    let carbon = mat(mats, Color::srgb(0.03, 0.03, 0.035), 0.35, 0.2);
+    let lens = mat(mats, Color::srgb(0.02, 0.02, 0.03), 0.08, 0.6);
+    let bell = mat(mats, Color::srgb(0.2, 0.2, 0.22), 0.25, 0.9);
+    let sphere = meshes.add(Sphere::new(1.0).mesh().uv(32, 18));
+    // fuselage pod with the camera in the nose, and the canopy hatch
+    parent.spawn((Mesh3d(sphere.clone()), MeshMaterial3d(foam.clone()), Transform::from_xyz(0.0, 0.0, -0.06).with_scale(Vec3::new(0.068, 0.07, 0.27))));
+    parent.spawn((Mesh3d(sphere.clone()), MeshMaterial3d(grey.clone()), Transform::from_xyz(0.0, 0.035, -0.12).with_scale(Vec3::new(0.05, 0.045, 0.14))));
+    parent.spawn((Mesh3d(meshes.add(Cylinder::new(0.012, 0.02))), MeshMaterial3d(lens), Transform::from_xyz(0.0, 0.02, -0.315).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2))));
+    // forward-swept wing panels on top of the pod, orange tips
+    let sweep = 7f32.to_radians();
+    let wing = meshes.add(panel(0.39, 0.2, 0.13, 0.024, -sweep));
+    for side in [1.0f32, -1.0] {
+        parent.spawn((Mesh3d(wing.clone()), MeshMaterial3d(foam.clone()), Transform::from_xyz(side * 0.03, 0.05, 0.02).with_scale(Vec3::new(side, 1.0, 1.0))));
+        parent.spawn((
+            Mesh3d(meshes.add(Cuboid::new(0.05, 0.016, 0.12))),
+            MeshMaterial3d(accent.clone()),
+            Transform::from_xyz(side * 0.39, 0.05, 0.02 - 0.37 * sweep.tan() + 0.01),
+        ));
+        // aileron hinge line
+        parent.spawn((
+            Mesh3d(meshes.add(Cuboid::new(0.2, 0.006, 0.035))),
+            MeshMaterial3d(grey.clone()),
+            Transform::from_xyz(side * 0.24, 0.048, 0.07 - 0.24 * sweep.tan()).with_rotation(Quat::from_rotation_y(-side * sweep)),
+        ));
+    }
+    // tail boom and V-tail
+    parent.spawn((Mesh3d(meshes.add(Cylinder::new(0.009, 0.36))), MeshMaterial3d(carbon.clone()), Transform::from_xyz(0.0, 0.0, 0.3).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2))));
+    let fin = meshes.add(panel(0.15, 0.1, 0.06, 0.01, -0.35));
+    for side in [1.0f32, -1.0] {
+        parent.spawn((
+            Mesh3d(fin.clone()),
+            MeshMaterial3d(foam.clone()),
+            Transform::from_xyz(side * 0.008, 0.005, 0.46).with_rotation(Quat::from_rotation_z(side * 35f32.to_radians())).with_scale(Vec3::new(side, 1.0, 1.0)),
+        ));
+    }
+    // pusher motor on a pylon behind the wing, prop disc above the boom
+    let hub = Vec3::new(0.0, 0.11, 0.17);
+    parent.spawn((Mesh3d(meshes.add(Cuboid::new(0.02, 0.07, 0.05))), MeshMaterial3d(foam.clone()), Transform::from_xyz(0.0, 0.07, 0.13)));
+    parent.spawn((Mesh3d(meshes.add(Cylinder::new(0.017, 0.03))), MeshMaterial3d(bell), Transform::from_translation(hub - Vec3::Z * 0.01).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2))));
+    // the shared prop helper spins props about their local Y: stand it up so Y points backwards
+    parent.spawn((Transform::from_translation(hub + Vec3::Z * 0.012).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)), Visibility::default())).with_children(|p| {
+        props(p, meshes, mats, &[Vec3::ZERO], 0.089, Color::srgb(0.1, 0.1, 0.1), blades, 2);
+    });
 }

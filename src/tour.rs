@@ -373,7 +373,7 @@ pub fn plan(
 // ---------------------------------------------------------------------------
 
 #[derive(Component)]
-struct TourCamera;
+pub struct TourCamera;
 
 #[derive(Resource, Default)]
 struct Tour {
@@ -430,7 +430,7 @@ fn drive(
         c.is_active = false;
     }
     let Some(course) = course else { return };
-    if colliders.0.is_empty() || tour.done {
+    if (colliders.0.is_empty() && colliders.1.is_none()) || tour.done {
         return;
     }
     if tour.poses.is_empty() {

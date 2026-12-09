@@ -291,7 +291,7 @@ fn draw_osd(
             String::new(),
             format!("FLY TIME     : {}", mmss(s.fly_time)),
             format!("MAX SPEED    : {:.0}KM/H", s.max_speed * 3.6),
-            format!("MIN BATTERY  : {:.2}V", s.min_voltage),
+            format!("MIN BATTERY  : {:.2}V", s.min_voltage * cfg.quad.cells.max(1) as f32),
             format!("USED MAH     : {:.0}", s.mah),
             format!("MAX ALTITUDE : {:.1}M", s.max_alt),
             format!("CRASHES      : {}", s.crashes),
@@ -327,7 +327,7 @@ fn draw_osd(
             let frac = ((q.voltage - 3.3) / 0.9).clamp(0.0, 1.0);
             let icon = sym::BATT_EMPTY - (frac * (sym::BATT_EMPTY - sym::BATT_FULL) as f32).round() as u8;
             let mut v = vec![icon];
-            v.extend_from_slice(format!("{:.2}", q.voltage).as_bytes());
+            v.extend_from_slice(format!("{:.2}", q.voltage * cfg.quad.cells.max(1) as f32).as_bytes());
             v.push(sym::VOLT);
             g.text(x, y, &v);
         }

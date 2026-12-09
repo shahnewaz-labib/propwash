@@ -45,6 +45,9 @@ impl UiMaterial for AnalogMaterial {
 #[derive(Component)]
 struct VideoNode;
 
+#[derive(Component)]
+struct UiCam;
+
 /// Digital lens: how fisheye it is (1 = equidistant fisheye, 0 = rectilinear). Must match the
 /// shader's `DIGITAL_LENS_MIX`.
 pub const DIGITAL_LENS_MIX: f32 = 0.5;
@@ -119,7 +122,7 @@ impl Plugin for VideoPlugin {
 
 fn setup(mut commands: Commands, target: Res<VideoTarget>, osd: Res<crate::osd::OsdImage>, mut materials: ResMut<Assets<AnalogMaterial>>) {
     // The window only shows UI: the video node + OSD on top.
-    commands.spawn((Camera2d, IsDefaultUiCamera, Camera { order: 1, clear_color: ClearColorConfig::Custom(Color::BLACK), ..default() }));
+    commands.spawn((UiCam, Camera2d, IsDefaultUiCamera, Camera { order: 1, clear_color: ClearColorConfig::Custom(Color::BLACK), ..default() }));
     commands.spawn((
         VideoNode,
         MaterialNode(materials.add(AnalogMaterial { params: AnalogParams::default(), video: target.0.clone(), osd: osd.0.clone() })),
@@ -135,11 +138,27 @@ fn update_video(
     link: Res<Link>,
     los: Res<LineOfSight>,
     window: Query<&Window, With<PrimaryWindow>>,
-    mut node: Query<(&mut Node, &MaterialNode<AnalogMaterial>), With<VideoNode>>,
+    mut node: Query<(&mut Node, &MaterialNode<AnalogMaterial>, &mut Visibility), With<VideoNode>>,
     mut materials: ResMut<Assets<AnalogMaterial>>,
+    state: Res<State<crate::menu::AppState>>,
+    mut ui_cam: Query<&mut Camera, With<UiCam>>,
 ) {
+    // On the main menu the window shows the menu's own 3D scene, not the FPV feed.
+    let flying = *state.get() == crate::menu::AppState::Flying;
+    if let Ok(mut c) = ui_cam.single_mut() {
+        // (transparent, not "don't clear": this camera draws into its own texture, which would
+        // otherwise still hold the last flight frame and cover the menu's 3D view)
+        let want = ClearColorConfig::Custom(if flying { Color::BLACK } else { Color::NONE });
+        if !matches!((&c.clear_color, &want), (ClearColorConfig::Custom(a), ClearColorConfig::Custom(b)) if a == b) {
+            c.clear_color = want;
+        }
+    }
     let Ok(window) = window.single() else { return };
-    let Ok((mut n, handle)) = node.single_mut() else { return };
+    let Ok((mut n, handle, mut vis)) = node.single_mut() else { return };
+    let want_vis = if flying { Visibility::Inherited } else { Visibility::Hidden };
+    if *vis != want_vis {
+        *vis = want_vis;
+    }
     let (origin, size) = canvas(window, cfg.video.aspect());
     if n.left != px(origin.x) || n.width != px(size.x) || n.height != px(size.y) {
         n.left = px(origin.x);
@@ -197,6 +216,7 @@ fn digital_freeze(
     link: Res<Link>,
     los: Res<LineOfSight>,
     tour: Option<Res<crate::tour::TourArgs>>,
+    state: Res<State<crate::menu::AppState>>,
     mut freeze: ResMut<Freeze>,
     mut cam: Query<&mut Camera, With<crate::hud::FpvCamera>>,
 ) {
@@ -228,9 +248,11 @@ fn digital_freeze(
             }
         }
     }
+    // no FPV rendering on the main menu
+    let active = !frozen && *state.get() == crate::menu::AppState::Flying;
     for mut c in &mut cam {
-        if c.is_active == frozen {
-            c.is_active = !frozen;
+        if c.is_active != active {
+            c.is_active = active;
         }
     }
 }

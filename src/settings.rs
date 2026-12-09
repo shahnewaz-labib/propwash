@@ -13,6 +13,10 @@ use std::time::SystemTime;
 #[derive(Resource, Default)]
 pub struct MenuOpen(pub bool);
 
+/// Set by other screens (the main menu) to have the config written back to the file.
+#[derive(Resource, Default)]
+pub struct SaveRequested(pub bool);
+
 #[derive(Resource)]
 struct Watch {
     mtime: Option<SystemTime>,
@@ -47,7 +51,7 @@ fn cycle<T: PartialEq + Clone>(cur: &T, options: &[T], d: i32) -> T {
     options[((i + d).rem_euclid(options.len() as i32)) as usize].clone()
 }
 
-fn maps_available() -> Vec<String> {
+pub fn maps_available() -> Vec<String> {
     let mut v = vec![String::new()];
     if let Ok(dir) = std::fs::read_dir("maps") {
         let mut files: Vec<String> = dir
@@ -102,7 +106,6 @@ fn items() -> Vec<Item> {
         Item { label: "Motor sound", get: |c| if c.sound.enabled { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.sound.enabled = !c.sound.enabled },
         Item { label: "Volume", get: |c| format!("{:.0}%", c.sound.volume * 100.0), adjust: |c, d| step(&mut c.sound.volume, d, 0.05, 0.0, 1.0) },
         Item { label: "Ghost of best lap", get: |c| if c.ghost { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.ghost = !c.ghost },
-        Item { label: "Map", get: |c| if c.map.is_empty() { "built-in house".into() } else { c.map.clone() }, adjust: |c, d| c.map = cycle(&c.map, &maps_available(), d) },
     ]
 }
 
@@ -112,6 +115,7 @@ impl Plugin for SettingsPlugin {
     fn build(&self, app: &mut App) {
         let mtime = std::fs::metadata(CONFIG_PATH).and_then(|m| m.modified()).ok();
         app.init_resource::<MenuOpen>()
+            .init_resource::<SaveRequested>()
             .init_resource::<Menu>()
             .insert_resource(Watch { mtime, map: Default::default(), map_changed: false, timer: Timer::from_seconds(0.5, TimerMode::Repeating) })
             .add_systems(Startup, spawn_menu)
@@ -141,8 +145,12 @@ fn save(cfg: &Config, watch: &mut Watch) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn menu_input(
     keys: Res<ButtonInput<KeyCode>>,
+    state: Res<State<crate::menu::AppState>>,
+    mut next_state: ResMut<NextState<crate::menu::AppState>>,
+    mut save_req: ResMut<SaveRequested>,
     mut open: ResMut<MenuOpen>,
     mut menu: ResMut<Menu>,
     mut cfg: ResMut<Config>,
@@ -150,7 +158,12 @@ fn menu_input(
     mut vtime: ResMut<Time<Virtual>>,
     mut text: Query<(&mut Text, &mut Visibility), With<MenuText>>,
 ) {
-    let toggle = keys.just_pressed(KeyCode::Tab) || keys.just_pressed(KeyCode::Escape);
+    let flying = *state.get() == crate::menu::AppState::Flying;
+    if std::mem::take(&mut save_req.0) {
+        save(&cfg, &mut watch);
+    }
+    // In flight Esc/Tab opens the settings; on the main menu they only close it.
+    let toggle = (keys.just_pressed(KeyCode::Tab) || keys.just_pressed(KeyCode::Escape)) && (flying || open.0);
     if toggle {
         open.0 = !open.0;
         if open.0 {
@@ -172,21 +185,36 @@ fn menu_input(
         return;
     }
     let list = items();
+    // the last line (in flight) leaves for the main menu
+    let lines = list.len() + flying as usize;
+    menu.selected = menu.selected.min(lines - 1);
     if keys.just_pressed(KeyCode::ArrowDown) {
-        menu.selected = (menu.selected + 1) % list.len();
+        menu.selected = (menu.selected + 1) % lines;
     }
     if keys.just_pressed(KeyCode::ArrowUp) {
-        menu.selected = (menu.selected + list.len() - 1) % list.len();
+        menu.selected = (menu.selected + lines - 1) % lines;
     }
     let d = keys.just_pressed(KeyCode::ArrowRight) as i32 - keys.just_pressed(KeyCode::ArrowLeft) as i32
         + keys.just_pressed(KeyCode::Enter) as i32;
-    if d != 0 {
+    if menu.selected == list.len() {
+        if keys.just_pressed(KeyCode::Enter) {
+            open.0 = false;
+            vtime.unpause();
+            save(&cfg, &mut watch);
+            next_state.set(crate::menu::AppState::Menu);
+            return;
+        }
+    } else if d != 0 {
         (list[menu.selected].adjust)(&mut cfg, d.signum());
     }
     let mut s = String::from("SETTINGS   (paused)   Up/Down select   Left/Right change   Esc save & close   Ctrl+Q quit\n\n");
     for (i, item) in list.iter().enumerate() {
         let mark = if i == menu.selected { ">" } else { " " };
         s += &format!("{mark} {:<26} {}\n", item.label, (item.get)(&cfg));
+    }
+    if flying {
+        let mark = if menu.selected == list.len() { ">" } else { " " };
+        s += &format!("\n{mark} EXIT TO MAIN MENU (Enter)\n");
     }
     text.0 = s;
 }
@@ -230,9 +258,11 @@ fn apply_changes(
     target: Res<VideoTarget>,
     mut window: Query<&mut Window, With<PrimaryWindow>>,
     mut watch: ResMut<Watch>,
+    state: Res<State<crate::menu::AppState>>,
 ) {
+    let flying = *state.get() == crate::menu::AppState::Flying;
     // The map file was edited: rebuild it (keep the current map if the edit has an error).
-    if std::mem::take(&mut watch.map_changed) {
+    if std::mem::take(&mut watch.map_changed) && flying {
         match parse_map_file(&cfg.map) {
             Ok(map) => {
                 for e in &map_entities {
@@ -251,7 +281,7 @@ fn apply_changes(
     if !cfg.is_changed() {
         return;
     }
-    if prev.map != cfg.map {
+    if prev.map != cfg.map && flying {
         for e in &map_entities {
             commands.entity(e).despawn();
         }

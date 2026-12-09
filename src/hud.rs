@@ -95,7 +95,7 @@ fn update_camera(
     } else {
         let tilt = Quat::from_rotation_x(cfg.camera.uptilt.to_radians());
         let rot = q.rot * tilt;
-        t.translation = q.pos + q.rot * Vec3::new(0.0, 0.012, -0.018);
+        t.translation = q.pos + q.rot * Vec3::from(cfg.quad.camera_offset);
         t.rotation = rot;
     }
 }

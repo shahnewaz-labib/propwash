@@ -95,6 +95,10 @@ pub struct Synth {
     pub doppler: f32,
     /// 0 = clear, 1 = behind several walls
     pub muffle: f32,
+    /// Motor RPM relative to the whoop's (a 5" spins slower: lower pitch).
+    pub rpm_scale: f32,
+    /// 1 = ducted whoop (whoosh + duct ring), 0 = open props.
+    pub ducted: f32,
     vol_smooth: f32,
 }
 
@@ -111,6 +115,8 @@ impl Default for Synth {
             volume: 0.0,
             doppler: 1.0,
             muffle: 0.0,
+            rpm_scale: 1.0,
+            ducted: 1.0,
             vol_smooth: 0.0,
         }
     }
@@ -130,7 +136,7 @@ impl Synth {
         let mut load = 0.0;
         for i in 0..4 {
             let m = self.targets[i].clamp(0.0, 1.0);
-            let target = if m > 0.001 { IDLE_RPM + (MAX_RPM - IDLE_RPM) * m.powf(0.75) } else { 0.0 };
+            let target = if m > 0.001 { (IDLE_RPM + (MAX_RPM - IDLE_RPM) * m.powf(0.75)) * self.rpm_scale } else { 0.0 };
             // Motors spin up faster than they coast down.
             let k = if target > self.motors[i].rpm { 0.004 } else { 0.0015 };
             let (w1, w2) = (self.white(), self.white());
@@ -155,7 +161,7 @@ impl Synth {
             mo.rot = (mo.rot + d_rot).fract();
             mo.blade = (mo.blade + d_blade).fract();
             mo.elec = (mo.elec + d_elec).fract();
-            let level = (mo.rpm / MAX_RPM).powf(1.4);
+            let level = (mo.rpm / (MAX_RPM * self.rpm_scale)).powf(1.4);
             let imbalance = (1.0 + 0.18 * (mo.rot * TAU).sin()) * (1.0 + mo.flutter * 0.15);
             let buzz = saw(mo.blade, d_blade.min(0.5));
             let whine = square(mo.elec, d_elec.min(0.5)) * 0.22 * (0.4 + 0.6 * (1.0 - level));
@@ -166,14 +172,15 @@ impl Synth {
 
         // Turbulent air through the ducts: band-passed noise that opens up with thrust.
         let w = self.white();
-        let whoosh_hz = 1_800.0 + 2_500.0 * load;
-        let whoosh = self.noise_bp.bandpass(w, whoosh_hz, 0.8) * load.powf(1.2) * 1.4;
+        // open props: lower, broader air noise and more low-end thump
+        let whoosh_hz = (1_800.0 + 2_500.0 * load) * (0.45 + 0.55 * self.ducted);
+        let whoosh = self.noise_bp.bandpass(w, whoosh_hz, 0.8) * load.powf(1.2) * (0.9 + 0.5 * self.ducted);
         self.rumble_lp += (w - self.rumble_lp) * 0.02;
         let rumble = self.rumble_lp * load * 0.8;
 
         let mut x = tonal * 0.22 + whoosh + rumble;
         // Duct resonance adds the characteristic high-pitched ring.
-        x += self.duct.bandpass(x, 3_400.0, 2.5) * 0.35;
+        x += self.duct.bandpass(x, 3_400.0, 2.5) * 0.35 * self.ducted;
 
         // Distance / walls: air and drywall eat the highs first.
         let cutoff = 14_000.0 * (1.0 - self.muffle * 0.9);
@@ -196,6 +203,8 @@ struct Shared {
     volume: AtomicU32,
     doppler: AtomicU32,
     muffle: AtomicU32,
+    rpm_scale: AtomicU32,
+    ducted: AtomicU32,
 }
 
 fn store(a: &AtomicU32, v: f32) {
@@ -234,6 +243,9 @@ impl Iterator for MotorStream {
             let d = load(&self.shared.doppler);
             self.synth.doppler = if d > 0.5 { d } else { 1.0 };
             self.synth.muffle = load(&self.shared.muffle);
+            let rs = load(&self.shared.rpm_scale);
+            self.synth.rpm_scale = if rs > 0.05 { rs } else { 1.0 };
+            self.synth.ducted = load(&self.shared.ducted);
         }
         self.n = self.n.wrapping_add(1);
         Some(self.synth.sample())
@@ -290,6 +302,8 @@ fn feed(cfg: Res<Config>, q: Res<QuadState>, map: Res<MapInfo>, colliders: Res<C
     let approach = q.vel.dot(to_pilot / d);
     store(&state.0.doppler, 343.0 / (343.0 - approach.clamp(-60.0, 60.0)));
     store(&state.0.muffle, (walls * 0.45 + d / 25.0).min(1.0));
+    store(&state.0.rpm_scale, cfg.quad.max_rpm / MAX_RPM);
+    store(&state.0.ducted, if cfg.quad.ducted { 1.0 } else { 0.0 });
     let vol = if cfg.sound.enabled { cfg.sound.volume * 1.5 / (1.0 + d * 0.4) * 0.6f32.powf(walls) } else { 0.0 };
     store(&state.0.volume, vol.min(1.0));
 }

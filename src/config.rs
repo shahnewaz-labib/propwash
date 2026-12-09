@@ -10,6 +10,8 @@ pub const CONFIG_PATH: &str = "fpv-sim.toml";
 pub struct Config {
     /// Map file to fly ("" = built-in house). See maps/house.toml for the format.
     pub map: String,
+    /// Which drone: "meteor75" or "5inch" (picking one in the menu loads its [quad] preset).
+    pub drone: String,
     /// Fly a ghost of your best lap on each map.
     pub ghost: bool,
     /// Where F9 DVR recordings go.
@@ -76,6 +78,14 @@ pub struct QuadConfig {
     pub small_angle: f32,
     /// Motor power used by turtle mode / crash flip (0..1).
     pub turtle_power: f32,
+    /// Battery cells in series (voltages elsewhere are per cell).
+    pub cells: u32,
+    /// Motor RPM at full throttle under load (sound).
+    pub max_rpm: f32,
+    /// Ducted props (whoop) - changes the sound.
+    pub ducted: bool,
+    /// FPV camera position relative to the centre of mass [right, up, forward(-Z)] (m).
+    pub camera_offset: [f32; 3],
 }
 
 impl Default for QuadConfig {
@@ -106,6 +116,10 @@ impl Default for QuadConfig {
             pid_d: [0.001, 0.001, 0.0],
             small_angle: 25.0,
             turtle_power: 0.45,
+            cells: 1,
+            max_rpm: 50_000.0,
+            ducted: true,
+            camera_offset: [0.0, 0.012, -0.018],
         }
     }
 }
@@ -200,7 +214,8 @@ pub struct VideoConfig {
     pub vtx_power_dbm: f32,
     /// Extra loss per wall / big piece of furniture between you and the quad (dB).
     pub wall_loss_db: f32,
-    /// "mailbox" (low latency, no tearing), "immediate" (lowest latency, tears) or "vsync".
+    /// "vsync" (smooth), "immediate" (lowest latency, tears) or "mailbox" (low latency, but on some
+    /// drivers frames come out of order and the picture judders).
     pub present_mode: String,
     /// Frame-rate cap, 0 = uncapped.
     pub fps_cap: f32,
@@ -239,7 +254,7 @@ impl Default for VideoConfig {
             grain: 0.05,
             vtx_power_dbm: 14.0,
             wall_loss_db: 10.0,
-            present_mode: "mailbox".into(),
+            present_mode: "vsync".into(),
             fps_cap: 0.0,
             digital_scale: 1.4,
             motion_blur: true,
@@ -395,6 +410,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             map: String::new(),
+            drone: "meteor75".into(),
             ghost: true,
             dvr_dir: "~/Videos/fpv/sim".into(),
             quad: QuadConfig::default(),

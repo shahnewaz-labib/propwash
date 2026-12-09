@@ -54,8 +54,8 @@ pub struct QuadState {
 
 impl QuadState {
     /// Fresh quad sitting on the floor at the map's spawn point.
-    pub fn at_spawn(map: &MapInfo) -> Self {
-        let pos = map.spawn + Vec3::Y * 0.046;
+    pub fn at_spawn(map: &MapInfo, radius: f32) -> Self {
+        let pos = map.spawn + Vec3::Y * (radius + 0.001);
         Self { pos, prev_pos: pos, rot: Quat::from_rotation_y(map.spawn_yaw.to_radians()), ..default() }
     }
 }
@@ -107,28 +107,31 @@ impl Plugin for QuadPlugin {
         app.insert_resource(Time::<Fixed>::from_hz(PHYSICS_HZ))
             .init_resource::<QuadState>()
             .init_resource::<RaceState>()
-            .add_systems(Startup, spawn_quad)
-            .add_systems(FixedUpdate, (step_physics, race_gates).chain())
+            .add_systems(Update, spawn_quad)
+            .add_systems(FixedUpdate, (step_physics, race_gates).chain().run_if(in_state(crate::menu::AppState::Flying)))
             .add_systems(Update, (handle_reset, sync_transform, highlight_next_gate));
     }
 }
 
-fn spawn_quad(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>) {
-    // A little whoop you can see in line-of-sight view: frame, 4 ducts, canopy.
-    let duct = mats.add(StandardMaterial { base_color: Color::srgb(0.08, 0.08, 0.1), ..default() });
-    let canopy = mats.add(StandardMaterial { base_color: Color::srgb(1.0, 0.3, 0.6), ..default() });
+/// The quad's 3D model (seen in line-of-sight view), rebuilt when you switch drones.
+fn spawn_quad(
+    mut commands: Commands,
+    cfg: Res<Config>,
+    mut built: Local<Option<String>>,
+    old: Query<Entity, With<Quad>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+) {
+    if built.as_deref() == Some(cfg.drone.as_str()) {
+        return;
+    }
+    *built = Some(cfg.drone.clone());
+    for e in &old {
+        commands.entity(e).despawn();
+    }
     commands
-        .spawn((Quad, Transform::default(), Visibility::default()))
-        .with_children(|p| {
-            p.spawn((Mesh3d(meshes.add(Cuboid::new(0.03, 0.012, 0.045))), MeshMaterial3d(canopy.clone()), Transform::from_xyz(0.0, 0.01, 0.0)));
-            for (x, z) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
-                p.spawn((
-                    Mesh3d(meshes.add(Torus::new(0.016, 0.02))),
-                    MeshMaterial3d(duct.clone()),
-                    Transform::from_xyz(x * 0.026, 0.0, z * 0.026).with_scale(Vec3::new(1.0, 2.0, 1.0)),
-                ));
-            }
-        });
+        .spawn((Quad, Transform::default(), Visibility::Hidden))
+        .with_children(|p| crate::drones::spawn_model(&cfg.drone, p, &mut meshes, &mut mats, false));
 }
 
 /// Integrate one physics tick.
@@ -238,7 +241,7 @@ pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Collid
     // LiHV-ish curve: 4.35 V full, flat middle, knee below 10%.
     let knee = if soc < 0.1 { (0.1 - soc) * 4.0 } else { 0.0 };
     let ocv = 3.3 + 1.05 * soc - knee;
-    q.voltage = (ocv - current * qc.internal_resistance).max(2.8);
+    q.voltage = (ocv - current * qc.internal_resistance / qc.cells.max(1) as f32).max(2.8);
     let volt_scale = (q.voltage / 4.2).powi(2);
 
     // --- Aerodynamic thrust modifiers ---
@@ -437,6 +440,7 @@ fn race_gates(time: Res<Time>, course: Option<Res<Course>>, q: Res<QuadState>, m
 }
 
 fn handle_reset(
+    cfg: Res<Config>,
     sticks: Res<Sticks>,
     map: Res<MapInfo>,
     mut q: ResMut<QuadState>,
@@ -446,7 +450,7 @@ fn handle_reset(
     // R, a new map, or falling off the edge of an outdoor map.
     if sticks.reset || map.is_changed() || q.pos.y < -20.0 {
         let crashes = if map.is_changed() { 0 } else { q.crashes };
-        *q = QuadState { crashes, ..QuadState::at_spawn(&map) };
+        *q = QuadState { crashes, ..QuadState::at_spawn(&map, cfg.quad.radius) };
         race.next_gate = 0;
         race.lap_start = None;
         kb.armed = false;
@@ -710,4 +714,44 @@ mod tests {
         println!("speed after 4s full throttle at 50deg: {horiz:.1} m/s horiz, {:.1} m/s vert, {:.2}V", q.vel.y, q.voltage);
         assert!((6.0..20.0).contains(&horiz));
     }
+
+    fn five_inch_cfg() -> Config {
+        let mut cfg = Config::default();
+        crate::drones::select(&mut cfg, "5inch");
+        cfg
+    }
+
+    #[test]
+    fn five_inch_flies_like_a_five_inch() {
+        let cfg = five_inch_cfg();
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..20 {
+            let mid = (lo + hi) * 0.5;
+            let mut q = armed(&cfg);
+            sim(&cfg, &mut q, Sticks { arm_switch: true, throttle: mid, ..default() }, 1.0);
+            if q.vel.y > 0.0 { hi = mid } else { lo = mid }
+        }
+        println!("5in hover throttle = {:.1}%", lo * 100.0);
+        assert!((0.15..0.32).contains(&lo), "hover {lo}");
+
+        let base = Sticks { throttle: 0.3, ..default() };
+        let (t90, os) = step_response(&cfg, Sticks { roll: 1.0, ..base }, 2, 720.0);
+        println!("5in roll: 90% in {t90} ms, overshoot {os:.0}%");
+        assert!(t90 < 100.0 && os < 20.0, "5in roll response {t90} ms / {os}%");
+
+        let mut q = armed(&cfg);
+        sim(&cfg, &mut q, Sticks { arm_switch: true, throttle: 0.3, roll: 1.0, ..default() }, 0.1);
+        let rate = q.omega.z.abs().to_degrees();
+        println!("5in full-stick roll rate = {rate:.0} deg/s");
+        assert!(rate > 650.0);
+
+        let mut q = armed(&cfg);
+        q.rot = Quat::from_rotation_x(-60f32.to_radians());
+        q.pos.y = 300.0;
+        sim(&cfg, &mut q, Sticks { arm_switch: true, throttle: 1.0, ..default() }, 5.0);
+        let horiz = Vec2::new(q.vel.x, q.vel.z).length();
+        println!("5in after 5s full throttle at 60deg: {horiz:.1} m/s ({:.0} km/h), climb {:.1} m/s, {:.2}V/cell", horiz * 3.6, q.vel.y, q.voltage);
+        assert!((25.0..55.0).contains(&horiz), "5in top speed {horiz}");
+    }
+
 }

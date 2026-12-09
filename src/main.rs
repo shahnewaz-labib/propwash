@@ -1,9 +1,11 @@
 mod bake;
 mod bfimport;
 mod config;
+mod drones;
 mod geom;
 mod hud;
 mod input;
+mod menu;
 mod osd;
 mod quad;
 mod radio;
@@ -45,6 +47,7 @@ fn main() {
         return;
     }
     let mut cfg = config::Config::load_or_create();
+    drones::ensure_consistent(&mut cfg);
     // --map overrides the map for this run (not saved).
     if let Some(m) = args.iter().position(|a| a == "--map").and_then(|i| args.get(i + 1)) {
         cfg.map = m.clone();
@@ -55,6 +58,7 @@ fn main() {
         cfg.ghost = false;
     }
     let mut app = App::new();
+    let start = if tour.is_some() { menu::AppState::Flying } else { menu::AppState::Menu };
     app
         // Radios are read through our own gilrs instance (radio.rs), which handles hotplug.
         .add_plugins(DefaultPlugins.build().disable::<bevy::gilrs::GilrsPlugin>().set(WindowPlugin {
@@ -72,7 +76,8 @@ fn main() {
         }))
         .insert_resource(cfg)
         .add_plugins((radio::RadioPlugin, input::InputPlugin, world::WorldPlugin, quad::QuadPlugin, hud::HudPlugin, osd::OsdPlugin, video::VideoPlugin, sound::SoundPlugin))
-        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin))
+        .insert_state(start)
+        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin, menu::MenuPlugin))
         .add_plugins(fps_logging);
     if let Some(t) = tour {
         app.insert_resource(t).add_plugins(tour::TourPlugin);

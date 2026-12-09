@@ -483,8 +483,20 @@ pub struct WorldPlugin;
 
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Colliders>().init_resource::<MapInfo>().add_systems(Startup, build_world);
+        app.init_resource::<Colliders>()
+            .init_resource::<MapInfo>()
+            .add_systems(OnEnter(crate::menu::AppState::Flying), build_world)
+            .add_systems(OnExit(crate::menu::AppState::Flying), unload_world);
     }
+}
+
+/// Back to the main menu: drop the map (and its terrain/sky) until the next FLY.
+fn unload_world(mut commands: Commands, q: Query<Entity, Or<(With<MapEntity>, With<crate::terrain::TerrainEntity>)>>) {
+    for e in &q {
+        commands.entity(e).despawn();
+    }
+    commands.insert_resource(crate::terrain::Outdoor::default());
+    commands.insert_resource(Colliders::default());
 }
 
 fn build_world(

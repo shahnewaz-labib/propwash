@@ -99,7 +99,7 @@ in a later version, they get merged into your existing file automatically.
 | `[rates]` | `kind = "actual"` (center/max/expo) or `"betaflight"` (rc_rate/super_rate/expo); throttle mid, expo and limit |
 | `[angle]` | Tilt limit, levelling strength, start in angle mode |
 | `[camera]` | Uptilt and horizontal FOV |
-| `[video]` | `system` (`"analog"` or `"digital"`), render resolution, analog effects, fisheye, grain, VTX power, wall loss, `present_mode` (mailbox, immediate or vsync), `fps_cap` |
+| `[video]` | `system` (`"analog"` or `"digital"`), render resolution, analog effects, fisheye, grain, VTX power, wall loss, `present_mode` (vsync by default, immediate, or mailbox: lower latency but it judders on some drivers), `fps_cap` |
 | `[sound]` | On/off (`enabled`, default off) and volume |
 | `[osd]` | Craft name, element positions on BF's 30×16 grid (spread over the 53×20 HD grid in digital mode), horizon, sidebars, crosshairs, stats, voltage warnings |
 

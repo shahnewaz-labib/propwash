@@ -26,11 +26,13 @@ const GH: usize = 18;
 struct Layout {
     cols: usize,
     rows: usize,
+    /// Glyph pixel size: 1 = the MCM's 12x18, 3 = smoothed 36x54 for HD.
+    scale: usize,
 }
 
 impl Layout {
     fn for_config(cfg: &Config) -> Self {
-        if cfg.video.digital() { Self { cols: HD_COLS, rows: HD_ROWS } } else { Self { cols: COLS, rows: ROWS } }
+        if cfg.video.digital() { Self { cols: HD_COLS, rows: HD_ROWS, scale: 3 } } else { Self { cols: COLS, rows: ROWS, scale: 1 } }
     }
     /// Screen centre used by crosshairs / horizon / sidebars (BF: column 14, row 7 on PAL).
     fn center(&self) -> (i32, i32) {
@@ -43,7 +45,7 @@ impl Layout {
         (fx.round() as i32, fy.round() as i32)
     }
     fn pixels(&self) -> (u32, u32) {
-        ((self.cols * GW) as u32, (self.rows * GH) as u32)
+        ((self.cols * GW * self.scale) as u32, (self.rows * GH * self.scale) as u32)
     }
 }
 
@@ -76,7 +78,46 @@ mod sym {
 
 /// Glyph pixels: 0 = black, 1 = white, 2 = transparent.
 #[derive(Resource)]
-struct Font(Vec<[u8; GW * GH]>);
+struct Font {
+    sd: Vec<[u8; GW * GH]>,
+    /// Scale3x-smoothed glyphs (36x54) for the HD canvas.
+    hd: Vec<Vec<u8>>,
+}
+
+/// Scale3x (AdvMAME3x): triples a pixel-art image keeping diagonals smooth instead of blocky.
+fn scale3x(src: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let at = |x: isize, y: isize| -> u8 {
+        if x < 0 || y < 0 || x >= w as isize || y >= h as isize { 2 } else { src[y as usize * w + x as usize] }
+    };
+    let mut out = vec![2u8; w * h * 9];
+    for y in 0..h as isize {
+        for x in 0..w as isize {
+            let (a, b, c) = (at(x - 1, y - 1), at(x, y - 1), at(x + 1, y - 1));
+            let (d, e, f) = (at(x - 1, y), at(x, y), at(x + 1, y));
+            let (g, hh, i) = (at(x - 1, y + 1), at(x, y + 1), at(x + 1, y + 1));
+            let px = if b != hh && d != f {
+                [
+                    if d == b { d } else { e },
+                    if (d == b && e != c) || (b == f && e != a) { b } else { e },
+                    if b == f { f } else { e },
+                    if (d == b && e != g) || (d == hh && e != a) { d } else { e },
+                    e,
+                    if (b == f && e != i) || (hh == f && e != c) { f } else { e },
+                    if d == hh { d } else { e },
+                    if (d == hh && e != i) || (hh == f && e != g) { hh } else { e },
+                    if hh == f { f } else { e },
+                ]
+            } else {
+                [e; 9]
+            };
+            for k in 0..9 {
+                let (ox, oy) = (k % 3, k / 3);
+                out[(y as usize * 3 + oy) * w * 3 + x as usize * 3 + ox] = px[k];
+            }
+        }
+    }
+    out
+}
 
 fn parse_mcm(text: &str) -> Vec<[u8; GW * GH]> {
     let lines: Vec<&str> = text.split_whitespace().skip(1).collect();
@@ -110,6 +151,7 @@ struct OsdState {
     stats: FlightStats,
     last_grid: Vec<u8>,
     layout: Option<Layout>,
+    last_draw: f32,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -149,7 +191,11 @@ impl Plugin for OsdPlugin {
         img.sampler = ImageSampler::linear();
         let handle = app.world_mut().resource_mut::<Assets<Image>>().add(img);
         app.insert_resource(OsdImage(handle))
-            .insert_resource(Font(parse_mcm(FONT_MCM)))
+            .insert_resource({
+                let sd = parse_mcm(FONT_MCM);
+                let hd = sd.iter().map(|g| scale3x(g, GW, GH)).collect();
+                Font { sd, hd }
+            })
             .init_resource::<OsdState>()
             .init_resource::<Link>()
             .add_systems(Update, (update_link, track_flight, draw_osd).chain());
@@ -235,7 +281,7 @@ struct Grid(Vec<u8>, Layout);
 
 impl Grid {
     fn put(&mut self, x: i32, y: i32, c: u8) {
-        let Layout { cols, rows } = self.1;
+        let Layout { cols, rows, .. } = self.1;
         if (0..cols as i32).contains(&x) && (0..rows as i32).contains(&y) {
             self.0[y as usize * cols + x as usize] = c;
         }
@@ -424,25 +470,37 @@ fn draw_osd(
         }
     }
 
-    // Only re-rasterise when a character changed.
-    if st.layout == Some(layout) && st.last_grid.as_slice() == g.0.as_slice() {
+    // Only re-rasterise when a character changed. The HD canvas is big, so it's refreshed at
+    // most 20 times a second (about what the flight controller's HD OSD link sends anyway).
+    let new_layout = st.layout != Some(layout);
+    if !new_layout && st.last_grid.as_slice() == g.0.as_slice() {
         return;
     }
+    if !new_layout && layout.scale > 1 && now - st.last_draw < 0.05 {
+        return;
+    }
+    st.last_draw = now;
     let Some(mut img) = images.get_mut(&image.0) else { return };
     let (w, h) = layout.pixels();
-    if st.layout != Some(layout) {
+    if new_layout {
         img.resize(Extent3d { width: w, height: h, depth_or_array_layers: 1 });
         st.layout = Some(layout);
+        st.last_grid.clear();
     }
-    st.last_grid = g.0.clone();
+    let (gw, gh) = (GW * layout.scale, GH * layout.scale);
     let Some(data) = img.data.as_mut() else { return };
     for row in 0..layout.rows {
         for col in 0..layout.cols {
-            let glyph = &font.0[g.0[row * layout.cols + col] as usize];
-            for py in 0..GH {
-                let dst = ((row * GH + py) * w as usize + col * GW) * 4;
-                for px in 0..GW {
-                    let rgba: [u8; 4] = match glyph[py * GW + px] {
+            let k = row * layout.cols + col;
+            let ch = g.0[k];
+            if st.last_grid.get(k) == Some(&ch) {
+                continue; // only redraw cells that changed
+            }
+            let glyph: &[u8] = if layout.scale > 1 { &font.hd[ch as usize] } else { &font.sd[ch as usize] };
+            for py in 0..gh {
+                let dst = ((row * gh + py) * w as usize + col * gw) * 4;
+                for px in 0..gw {
+                    let rgba: [u8; 4] = match glyph[py * gw + px] {
                         0 => [0, 0, 0, 255],
                         1 => [255, 255, 255, 255],
                         _ => [0, 0, 0, 0],
@@ -452,4 +510,5 @@ fn draw_osd(
             }
         }
     }
+    st.last_grid = g.0.clone();
 }

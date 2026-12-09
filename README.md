@@ -1,7 +1,7 @@
 # propwash
 
-A tiny-whoop FPV simulator written in Rust + Bevy 0.20. Out of the box it's tuned to fly like a
-Meteor75 Pro on a 1S pack, and it renders like analog goggles (the real Betaflight OSD font,
+An FPV simulator written in Rust + Bevy 0.20. Pick a drone on the main menu: a Meteor75 Pro
+tiny whoop on 1S, or a 6S 5" freestyle quad, and it renders like analog goggles (the real Betaflight OSD font,
 fisheye lens, grain, and video breakup behind walls) or, in digital mode, like HD goggles.
 
 ```
@@ -12,6 +12,24 @@ cargo run --release -- --map maps/garage.toml # fly a map without changing the c
 cargo run --release -- --tour garage.mp4 --map maps/garage.toml   # render a fly-through video
 cargo run --release -- --still 0,25,-80,180,-6 shot.png --map maps/coast.toml  # one frame from x,y,z,yaw,pitch
 ```
+
+## Main menu
+
+The sim opens on a main menu (keyboard arrows + Enter, or the radio sticks):
+
+- **Fly** loads the map and puts you on the spawn point.
+- **Drone** picks the quad, shown turning on a turntable next to its spec sheet:
+  - *BetaFPV Meteor75 Pro*: 1S 75 mm tiny whoop, 32 g, ducted props.
+  - *5" Freestyle*: 6S, 2207 1950KV motors, 5.1" props, 650 g, about 10:1 thrust-to-weight. It
+    hovers near 19% throttle and reaches about 120 km/h.
+
+  Picking a drone loads its physics into `[quad]`, plus its camera uptilt and OSD craft name.
+- **Map** cycles the maps, with a description of each.
+- **Video** switches between analog and digital HD.
+- **Settings** opens the same settings menu as Esc in flight. In flight, Esc also has
+  *Exit to main menu*.
+
+A radio plugged in while the sim is running is picked up automatically.
 
 ## Controls
 

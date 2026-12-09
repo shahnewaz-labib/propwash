@@ -14,7 +14,7 @@ import bevy_pbr::render::{
 struct LandParams {
     // xy = cover map origin (world xz), z = cover map size (m), w = seed
     rect: vec4<f32>,
-    // x = 3D tree range (m), y = tree cell (m), z = sea level
+    // x = 3D tree range (m), y = tree cell (m), z = sea level, w = snow line (m)
     trees: vec4<f32>,
 }
 
@@ -236,7 +236,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let gravel = mix(vec3<f32>(0.21, 0.205, 0.19), vec3<f32>(0.3, 0.29, 0.27), n_fine.b) * (0.85 + 0.3 * n_grain.r);
     col = mix(col, gravel, smoothstep(0.35, 0.65, cb.r));
     let wet = 1.0 - smoothstep(0.2, 0.9, P.y - land.trees.z);
-    let beach = mix(vec3<f32>(0.3, 0.28, 0.25), vec3<f32>(0.4, 0.37, 0.32), n_fine.r) * (0.85 + 0.3 * n_grain.b) * (1.0 - 0.45 * wet);
+    // pebbles: grey, mottled down to the stones when you're close, dark where wet
+    var pebble = 0.0;
+    if (fw < 0.08) {
+        let n_peb = textureSampleLevel(noise_t, noise_s, p / 0.37, 0.0);
+        pebble = (n_peb.r - 0.5) * (1.0 - smoothstep(0.02, 0.08, fw));
+    }
+    let beach = mix(vec3<f32>(0.33, 0.325, 0.31), vec3<f32>(0.45, 0.44, 0.42), n_fine.r) * (0.85 + 0.3 * n_grain.b + 0.35 * pebble) * (1.0 - 0.5 * wet);
     col = mix(col, beach, smoothstep(0.3, 0.7, cb.g));
     let town = mix(vec3<f32>(0.17, 0.17, 0.17), vec3<f32>(0.26, 0.25, 0.23), n_fine.g);
     // town: yards, gardens and lawns between concrete and asphalt lots
@@ -244,7 +250,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     col = mix(col, mix(town, gardens(p, seed), yards), smoothstep(0.3, 0.7, ca.b));
     let rock = mix(vec3<f32>(0.17, 0.16, 0.14), vec3<f32>(0.27, 0.25, 0.22), n_fine.a) * (0.85 + 0.3 * n_mid.g);
     col = mix(col, rock, smoothstep(0.35, 0.75, cb.b));
-    let snow = smoothstep(2500.0, 2700.0, P.y + 250.0 * n_macro.r) * (1.0 - smoothstep(0.5, 0.75, slope));
+    let snow = smoothstep(land.trees.w, land.trees.w + 200.0, P.y + 250.0 * n_macro.r) * (1.0 - smoothstep(0.5, 0.75, slope));
     col = mix(col, vec3<f32>(0.78, 0.8, 0.84), snow);
     rough = mix(rough, 0.55, snow);
     col = mix(col, vec3<f32>(0.3, 0.28, 0.22), 1.0 - smoothstep(-1.2, -0.4, P.y - land.trees.z));

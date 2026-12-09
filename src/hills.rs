@@ -42,8 +42,20 @@ pub struct HillsDef {
     pub hill_roads: u32,
     pub houses: u32,
     /// Where to launch: "" = a grassy hilltop with the sea in view, "viaduct" = the meadow by
-    /// the main river where the motorway crosses it on its viaduct.
+    /// the main river where the motorway crosses it on its viaduct, "beach" = on the pebble
+    /// beach just up the coast from the main river mouth, the town ahead.
     pub launch: String,
+    /// Width of the pebble beach (m), and how much the coastline wanders (% of the default).
+    pub beach_width: i32,
+    pub coast_wiggle: i32,
+    /// The town is a seaside resort: a seawall and promenade with pines, hotel towers along
+    /// the sea boulevard (some still going up, with cranes), a stone pine park.
+    pub resort: bool,
+    /// Where snow starts on the mountains (m).
+    pub snow_line: i32,
+    /// How steeply the sea bed drops off the beach (cm per m near the shore): pebble beaches
+    /// shelve steeply.
+    pub shore_slope: i32,
 }
 
 impl Default for HillsDef {
@@ -62,6 +74,11 @@ impl Default for HillsDef {
             hill_roads: 22,
             houses: 5000,
             launch: String::new(),
+            beach_width: 45,
+            coast_wiggle: 100,
+            resort: false,
+            snow_line: 2500,
+            shore_slope: 7,
         }
     }
 }
@@ -105,6 +122,43 @@ pub struct House {
     pub style: u32,
     /// Town apartment block (flat roof, many floors).
     pub block: bool,
+    /// What it is: one of the `KIND_*` (a home or block, a hotel tower, a boat, ...).
+    pub kind: u8,
+}
+
+pub const KIND_HOME: u8 = 0;
+/// Resort hotels: white with balconies, glass, pastel, and a bare concrete frame going up.
+pub const KIND_HOTEL_WHITE: u8 = 1;
+pub const KIND_HOTEL_GLASS: u8 = 2;
+pub const KIND_HOTEL_PASTEL: u8 = 3;
+pub const KIND_HOTEL_FRAME: u8 = 4;
+/// A fishing boat on the sea, a tracked excavator, a tower crane.
+pub const KIND_BOAT: u8 = 10;
+pub const KIND_EXCAVATOR: u8 = 11;
+pub const KIND_CRANE: u8 = 12;
+
+/// A seaside resort's front: the seawall top line, stone pines, the park.
+#[derive(Clone, Debug, Default)]
+pub struct Resort {
+    /// The town along the coast (z range) and the promenade's distances from the waterline:
+    /// beach, top of the stepped seawall, promenade, green strip, boulevard centre (m).
+    pub z0: f32,
+    pub z1: f32,
+    pub beach: f32,
+    /// Stone pines: base, height.
+    pub pines: Vec<(Vec3, f32)>,
+    /// The pine park: z range.
+    pub park: (f32, f32),
+}
+
+impl Resort {
+    pub const WALL: f32 = 6.0;
+    pub const PROM: f32 = 20.0;
+    pub const GREEN: f32 = 34.0;
+    pub const BLVD: f32 = 40.0;
+    pub const HOTELS: f32 = 50.0;
+    /// Promenade height above the sea.
+    pub const TOP: f32 = 4.4;
 }
 
 /// Segments bucketed on a coarse grid for nearest-segment queries.
@@ -172,6 +226,10 @@ pub struct Hills {
     valley_grid: SegGrid,
     /// Houses by 64 m cell, for collisions.
     house_grid: HashMap<(i32, i32), Vec<u32>>,
+    /// The seaside resort (when the def asks for one).
+    pub resort: Option<Resort>,
+    /// Stone pines by 32 m cell, for collisions.
+    pine_grid: HashMap<(i32, i32), Vec<u32>>,
 }
 
 impl std::fmt::Debug for Hills {
@@ -260,7 +318,8 @@ fn meander(ctrl: &[Vec2], step: f32, seed: u32) -> Vec<Vec2> {
 
 /// The coastline x at z.
 fn coast(d: &HillsDef, z: f32) -> f32 {
-    d.coast_x as f32 + 140.0 * (z / 2600.0).sin() + 50.0 * fbm(Vec2::new(z / 900.0, 3.3), 3, d.seed + 5)
+    let w = d.coast_wiggle as f32 / 100.0;
+    d.coast_x as f32 + w * (140.0 * (z / 2600.0).sin() + 50.0 * fbm(Vec2::new(z / 900.0, 3.3), 3, d.seed + 5))
 }
 
 fn plain_width(d: &HillsDef, z: f32) -> f32 {
@@ -275,11 +334,11 @@ fn landform(d: &HillsDef, p: Vec2, valley: Option<(f32, f32, f32, f32)>) -> f32 
     let pw = plain_width(d, p.y);
     let mut h = if dist < 0.0 {
         let a = -dist;
-        -(0.07 * a + 0.000_05 * a * a).min(400.0) + 1.5 * fbm(p / 300.0, 3, s + 8)
-    } else if dist < 45.0 {
-        2.6 * dist / 45.0
+        -(d.shore_slope as f32 * 0.01 * a + 0.000_05 * a * a).min(400.0) + 1.5 * fbm(p / 300.0, 3, s + 8) * smoothstep(0.0, 60.0, a)
+    } else if dist < d.beach_width as f32 {
+        2.6 * dist / d.beach_width as f32
     } else {
-        2.6 + 9.0 * ((dist - 45.0) / pw).min(1.6) + 1.2 * fbm(p / 500.0, 3, s + 9)
+        2.6 + 9.0 * ((dist - d.beach_width as f32) / pw).min(1.6) + 1.2 * fbm(p / 500.0, 3, s + 9)
     };
     let t = dist - pw;
     if t > -400.0 {
@@ -626,13 +685,16 @@ impl Hills {
                 if let Some(p) = cache_path(&def) {
                     let dir = p.parent().unwrap();
                     let _ = std::fs::create_dir_all(dir);
-                    // drop older terrains (6.5 MB each)
+                    // keep the few most recent terrains (6.5 MB each), drop the rest
                     if let Ok(rd) = std::fs::read_dir(dir) {
-                        for e in rd.flatten() {
-                            let n = e.file_name().to_string_lossy().into_owned();
-                            if n.starts_with("hills-") && e.path() != p {
-                                let _ = std::fs::remove_file(e.path());
-                            }
+                        let mut old: Vec<(std::time::SystemTime, std::path::PathBuf)> = rd
+                            .flatten()
+                            .filter(|e| e.file_name().to_string_lossy().starts_with("hills-") && e.path() != p)
+                            .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
+                            .collect();
+                        old.sort_by(|a, b| b.0.cmp(&a.0));
+                        for (_, path) in old.into_iter().skip(3) {
+                            let _ = std::fs::remove_file(path);
                         }
                     }
                     let bytes: Vec<u8> = h.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -661,6 +723,8 @@ impl Hills {
             raw_rivers: rivers.clone(),
             valley_grid: river_grid.clone(),
             house_grid: HashMap::new(),
+            resort: None,
+            pine_grid: HashMap::new(),
         };
 
         // River levels: follow the eroded valley floor downhill, never rising.
@@ -716,13 +780,17 @@ impl Hills {
         eprintln!("hills: houses {:.1}s", (t_cover - t_houses).as_secs_f32());
         hills.bake_cover();
         info!(
-            "hills: built in {:.1}s (roads {:.1}s, houses {:.1}s, cover {:.1}s): {} roads, {} houses",
+            "hills: built in {:.1}s (roads {:.1}s, houses {:.1}s, cover {:.1}s): {} roads, {} houses, launch at {:.0} {:.0} {:.0}{}",
             t0.elapsed().as_secs_f32(),
             (t_houses - t_roads).as_secs_f32(),
             (t_cover - t_houses).as_secs_f32(),
             t_cover.elapsed().as_secs_f32(),
             hills.roads.len(),
-            hills.houses.len()
+            hills.houses.len(),
+            hills.spawn.x,
+            hills.spawn.y,
+            hills.spawn.z,
+            hills.resort.as_ref().map_or(String::new(), |r| format!(", resort z {:.0}..{:.0} at x {:.0}", r.z0, r.z1, coast(&hills.def, r.z1)))
         );
         hills
     }
@@ -751,7 +819,12 @@ impl Hills {
 
         eprintln!("  motorway {:.2}", tm.elapsed().as_secs_f32());
         // Coast road just behind the beach.
-        let cpts: Vec<Vec2> = (0..=((zmax - zmin) / 20.0) as usize).map(|i| zmin + i as f32 * 20.0).map(|z| Vec2::new(coast(&def, z) + 150.0, z)).collect();
+        // (in a resort town it becomes the sea boulevard, right behind the promenade)
+        let blvd = def.beach_width as f32 + Resort::BLVD;
+        let cpts: Vec<Vec2> = (0..=((zmax - zmin) / 20.0) as usize)
+            .map(|i| zmin + i as f32 * 20.0)
+            .map(|z| Vec2::new(coast(&def, z) + 150.0 + (blvd - 150.0) * self.resort_weight(z), z))
+            .collect();
         self.add_road(smooth_path(&cpts, 200.0, 10.0), 8.0, RoadKind::Road, 6);
 
         // Valley roads up each river, a little to one side.
@@ -858,6 +931,16 @@ impl Hills {
         if self.def.launch == "viaduct" && self.find_viaduct_spawn() {
             return;
         }
+        if self.def.launch == "beach" {
+            // on the pebbles up the coast from the river mouth, facing along the beach to town
+            let mouth = *self.rivers[0].pts.last().unwrap();
+            let z = mouth.y - 300.0;
+            let p = Vec2::new(coast(&self.def, z) + self.def.beach_width as f32 * 0.55, z);
+            self.spawn = Vec3::new(p.x, self.height(p.x, p.y), p.y);
+            self.spawn_yaw = 0.0;
+            self.clearing = (p, Vec2::new(0.0, -1.0), 150.0, 60.0, 30.0);
+            return;
+        }
         // a grassy hilltop near the middle with the sea in view, close to a road
         let def = &self.def;
         let c = Vec2::new(coast(def, 0.0) + plain_width(def, 0.0) + 2200.0, def.center[1] as f32 + 200.0);
@@ -946,6 +1029,131 @@ impl Hills {
         true
     }
 
+    /// The town: centre and half extents (across, along the coast). A resort is a long strip
+    /// with its street grid behind the sea front.
+    fn town_frame(&self) -> (Vec2, Vec2) {
+        let def = &self.def;
+        let mouth = *self.rivers[0].pts.last().unwrap();
+        if def.resort {
+            let (z0, z1) = self.resort_range();
+            let zc = (z0 + z1) * 0.5;
+            let across = 420.0;
+            (Vec2::new(coast(def, zc) + def.beach_width as f32 + Resort::HOTELS + 70.0 + across, zc), Vec2::new(across, (z1 - z0) * 0.5))
+        } else {
+            (Vec2::new(coast(def, mouth.y - 1700.0) + 420.0, mouth.y - 1700.0), Vec2::new(380.0, 1300.0))
+        }
+    }
+
+    /// A resort's sea front along the coast: from 650 m up the coast from the main river mouth,
+    /// 5 km on.
+    fn resort_range(&self) -> (f32, f32) {
+        let mouth = *self.rivers[0].pts.last().unwrap();
+        let z1 = mouth.y - 650.0;
+        (z1 - 5000.0, z1)
+    }
+
+    /// 0..1: how much a point along the coast (z) is in the resort's sea front.
+    fn resort_weight(&self, z: f32) -> f32 {
+        if !self.def.resort {
+            return 0.0;
+        }
+        let (z0, z1) = self.resort_range();
+        smoothstep(z0 - 120.0, z0, z) * (1.0 - smoothstep(z1, z1 + 120.0, z))
+    }
+
+    /// The sea front: hotel towers along the boulevard (some bare concrete frames with a crane
+    /// beside them), a stone pine park, pines along the promenade; an excavator digging gravel
+    /// at the river mouth and a fishing boat offshore.
+    fn place_resort(&mut self, houses: &mut Vec<House>, rand: &mut dyn FnMut() -> f32, claim: &mut dyn FnMut(Vec2, f32) -> bool) {
+        let def = self.def.clone();
+        let bw = def.beach_width as f32;
+        let (z0, z1) = self.resort_range();
+        let park = (z1 - 700.0, z1 - 60.0);
+        let mut resort = Resort { z0, z1, beach: bw, pines: Vec::new(), park };
+        let tangent = |z: f32| {
+            let d = Vec2::new(coast(&def, z + 5.0) - coast(&def, z - 5.0), 10.0).normalize();
+            d.x.atan2(d.y)
+        };
+        // hotels along the boulevard, facing the sea
+        let mut z = z0 + 30.0;
+        while z < z1 - 30.0 {
+            let len = 18.0 + rand() * 26.0;
+            let zc = z + len * 0.5;
+            z += len + 6.0 + rand() * 30.0;
+            if zc > park.0 - 20.0 && zc < park.1 + 20.0 && rand() < 0.85 {
+                continue;
+            }
+            let depth = 14.0 + rand() * 10.0;
+            let x = coast(&def, zc) + bw + Resort::HOTELS + depth * 0.5 + rand() * 6.0;
+            let p = Vec2::new(x, zc);
+            if self.river_at(p).is_some_and(|r| r.dist < r.gravel * 0.5 + 40.0) || !claim(p, 12.0) {
+                continue;
+            }
+            let central = 1.0 - ((zc - (z0 + z1) * 0.5).abs() / ((z1 - z0) * 0.5)).clamp(0.0, 1.0);
+            let r = rand();
+            let floors = if r < 0.2 { 4 + (rand() * 4.0) as u32 } else if r < 0.8 { 8 + (rand() * (6.0 + 6.0 * central)) as u32 } else { 16 + (rand() * 7.0) as u32 };
+            let k = rand();
+            let kind = if k < 0.38 { KIND_HOTEL_WHITE } else if k < 0.56 { KIND_HOTEL_GLASS } else if k < 0.8 { KIND_HOTEL_PASTEL } else { KIND_HOTEL_FRAME };
+            let yaw = tangent(zc);
+            let g = self.grid_height(p);
+            houses.push(House { pos: Vec3::new(x, g, zc), yaw, size: Vec2::new(depth, len), floors, style: (rand() * 1000.0) as u32, block: true, kind });
+            // a tower crane beside the ones going up (and some finished ones being fitted out)
+            if kind == KIND_HOTEL_FRAME || (floors > 10 && rand() < 0.12) {
+                let c = Vec2::new(x + depth * 0.5 + 6.0, zc + (rand() - 0.5) * len * 0.6);
+                if claim(c, 4.0) {
+                    let gc = self.grid_height(c);
+                    houses.push(House { pos: Vec3::new(c.x, gc, c.y), yaw: rand() * std::f32::consts::TAU, size: Vec2::new(2.2, 2.2), floors: floors + 5, style: (rand() * 1000.0) as u32, block: true, kind: KIND_CRANE });
+                }
+            }
+        }
+        // stone pines: two rows on the promenade's green strip, and the park behind the front
+        let mut z = z0;
+        while z < z1 {
+            for row in [Resort::PROM + 4.0, Resort::PROM + 10.5] {
+                let zz = z + (rand() - 0.5) * 5.0;
+                let p = Vec2::new(coast(&def, zz) + bw + row + (rand() - 0.5) * 2.0, zz);
+                if rand() < 0.82 && self.river_at(p).is_none_or(|r| r.dist > r.gravel * 0.5 + 20.0) {
+                    resort.pines.push((Vec3::new(p.x, self.grid_height(p), p.y), 11.0 + rand() * 7.0));
+                }
+            }
+            z += 10.0 + rand() * 6.0;
+        }
+        let mut z = park.0;
+        while z < park.1 {
+            let mut d = Resort::HOTELS;
+            while d < Resort::HOTELS + 320.0 {
+                let p = Vec2::new(coast(&def, z) + bw + d + (rand() - 0.5) * 6.0, z + (rand() - 0.5) * 6.0);
+                if rand() < 0.9 && self.road_distance(p) > 6.0 && claim(p, 7.0) {
+                    resort.pines.push((Vec3::new(p.x, self.grid_height(p), p.y), 14.0 + rand() * 9.0));
+                }
+                d += 9.0 + rand() * 5.0;
+            }
+            z += 9.0 + rand() * 5.0;
+        }
+        // gravel digging at the river mouth
+        let rv = &self.rivers[0];
+        let m = rv.pts.len();
+        let mouth = rv.pts[m - 1];
+        // where the river meets the beach
+        let shore = (0..m).rev().find(|&i| rv.pts[i].x > coast(&def, rv.pts[i].y) + 15.0).unwrap_or(m - 1);
+        let dir = (rv.pts[(shore + 4).min(m - 1)] - rv.pts[shore.saturating_sub(8)]).normalize_or_zero();
+        let side = Vec2::new(-dir.y, dir.x);
+        let side = if side.y < 0.0 { side } else { -side };
+        let ex = rv.pts[shore] - dir * 25.0 + side * (rv.width[shore] * 0.5 + 9.0);
+        let ge = self.height(ex.x, ex.y);
+        houses.push(House { pos: Vec3::new(ex.x, ge, ex.y), yaw: dir.x.atan2(dir.y) + 2.3, size: Vec2::new(3.2, 5.2), floors: 1, style: 1, block: true, kind: KIND_EXCAVATOR });
+        // a red and white fishing boat a few hundred metres out, and one far off
+        for (zo, off, yaw) in [(-900.0f32, 520.0f32, 0.15f32), (-2600.0, 2100.0, 1.9)] {
+            let zb = mouth.y + zo;
+            let xb = coast(&def, zb) - off;
+            houses.push(House { pos: Vec3::new(xb, 0.0, zb), yaw, size: Vec2::new(7.0, 24.0), floors: 2, style: 2, block: true, kind: KIND_BOAT });
+        }
+        for (k, (b, _)) in resort.pines.iter().enumerate() {
+            self.pine_grid.entry(((b.x / 32.0).floor() as i32, (b.z / 32.0).floor() as i32)).or_default().push(k as u32);
+        }
+        self.resort = Some(resort);
+    }
+
     fn place_houses(&mut self) {
         let def = self.def.clone();
         let mut rng = def.seed.wrapping_mul(1_597_334_677) | 1;
@@ -976,19 +1184,34 @@ impl Hills {
         let spawn = Vec2::new(self.spawn.x, self.spawn.z);
 
         // The town: a street grid on the plain north of the main river mouth.
-        let mouth = *self.rivers[0].pts.last().unwrap();
-        let tc = Vec2::new(coast(&def, mouth.y - 1700.0) + 420.0, mouth.y - 1700.0);
-        let (along, across) = (1300.0f32, 380.0f32);
-        self.town = (tc, Vec2::new(across, along));
+        let (tc, ext) = self.town_frame();
+        let (across, along) = (ext.x, ext.y);
+        self.town = (tc, ext);
+        if def.resort {
+            self.place_resort(&mut houses, &mut rand, &mut |p, r| {
+                if fits(&taken, p, r) {
+                    take(&mut taken, p);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
         let mut streets = Vec::new();
         let blocks_z = (along * 2.0 / 110.0) as i32;
+        let skew = if def.resort { 0.07 } else { 0.0 };
         for k in 0..=4 {
-            let x = tc.x - across + k as f32 * across * 0.5;
+            let x = tc.x - across + k as f32 * across * 0.5 + if def.resort && k > 0 { (rand() - 0.5) * 40.0 } else { 0.0 };
             streets.push(vec![Vec2::new(x, tc.y - along), Vec2::new(x, tc.y + along)]);
         }
         for k in 0..=blocks_z {
-            let z = tc.y - along + k as f32 * along * 2.0 / blocks_z as f32;
-            streets.push(vec![Vec2::new(tc.x - across, z), Vec2::new(tc.x + across, z)]);
+            let z = tc.y - along + k as f32 * along * 2.0 / blocks_z as f32 + if def.resort { (rand() - 0.5) * 30.0 } else { 0.0 };
+            if def.resort && rand() < 0.3 {
+                continue;
+            }
+            // (in a resort the side streets run down to the sea front, a little askew)
+            let x0 = if def.resort { coast(&def, z) + def.beach_width as f32 + Resort::BLVD } else { tc.x - across };
+            streets.push(vec![Vec2::new(x0, z - skew * (x0 - tc.x)), Vec2::new(tc.x + across, z + skew * across)]);
         }
         for s in streets {
             let pts = smooth_path(&s, 0.0, 10.0);
@@ -1000,7 +1223,7 @@ impl Hills {
             while gz < tc.y + along {
                 let p = Vec2::new(gx + 10.0 + rand() * 8.0, gz + 10.0 + rand() * 8.0);
                 gz += 18.0 + rand() * 18.0;
-                if rand() < 0.25 || self.road_distance(p) < 12.0 || !fits(&taken, p, 16.0) || self.grid_height(p) < 1.5 {
+                if rand() < if def.resort { 0.42 } else { 0.25 } || self.road_distance(p) < 12.0 || !fits(&taken, p, 16.0) || self.grid_height(p) < 1.5 {
                     continue;
                 }
                 let beachward = 1.0 - ((p.x - (tc.x - across)) / (across * 2.0)).clamp(0.0, 1.0);
@@ -1009,7 +1232,7 @@ impl Hills {
                 let floors = if block { 4 + (rand() * 5.0 + 5.0 * beachward * central * rand()) as u32 } else { 1 + (rand() * 2.6) as u32 };
                 let size = if block { Vec2::new(14.0 + rand() * 10.0, 11.0 + rand() * 5.0) } else { Vec2::new(8.0 + rand() * 4.0, 7.0 + rand() * 3.0) };
                 take(&mut taken, p);
-                houses.push(House { pos: Vec3::new(p.x, self.grid_height(p), p.y), yaw: 0.0, size, floors, style: (rand() * 1000.0) as u32, block });
+                houses.push(House { pos: Vec3::new(p.x, self.grid_height(p), p.y), yaw: 0.0, size, floors, style: (rand() * 1000.0) as u32, block, kind: KIND_HOME });
             }
             gx += 22.0 + rand() * 10.0;
         }
@@ -1055,6 +1278,7 @@ impl Hills {
                     floors,
                     style: (rand() * 1000.0) as u32,
                     block: false,
+                    kind: KIND_HOME,
                 });
                 // a neighbour or two further back from the road (houses with yards)
                 if rand() < 0.5 * density {
@@ -1069,6 +1293,7 @@ impl Hills {
                             floors: 1 + (rand() < 0.4) as u32,
                             style: (rand() * 1000.0) as u32,
                             block: false,
+                            kind: KIND_HOME,
                         });
                     }
                 }
@@ -1097,6 +1322,7 @@ impl Hills {
                 floors: 1 + (rand() < 0.5) as u32,
                 style: (rand() * 1000.0) as u32,
                 block: false,
+                kind: KIND_HOME,
             });
         }
         self.houses = houses;
@@ -1183,11 +1409,26 @@ impl Hills {
             let e = r.dist - r.gravel * 0.5;
             smoothstep(0.0, 8.0, e) * (1.0 - smoothstep(25.0, 60.0 + 40.0 * n2, e))
         });
-        let beach = if dist > -5.0 { 1.0 - smoothstep(40.0, 55.0, dist) } else { 0.0 };
+        let bw = def.beach_width as f32;
+        let beach = if dist > -5.0 { 1.0 - smoothstep(bw - 5.0, bw + 10.0, dist) } else { 0.0 };
         let (tc, te) = self.town;
         let town = {
             let d = (p - tc).abs() - te;
             1.0 - smoothstep(-30.0, 30.0, d.x.max(d.y))
+        };
+        // a resort's sea front: paved from the seawall to the hotels, but for the promenade's
+        // green strip and the pine park
+        let town = {
+            let rw = self.resort_weight(p.y);
+            if rw > 0.0 {
+                let bw = def.beach_width as f32;
+                let paved = smoothstep(bw + Resort::WALL - 2.0, bw + Resort::WALL, dist) * (1.0 - smoothstep(bw + Resort::HOTELS + 40.0, bw + Resort::HOTELS + 70.0, dist));
+                let green = smoothstep(bw + Resort::PROM, bw + Resort::PROM + 1.0, dist) * (1.0 - smoothstep(bw + Resort::GREEN - 1.0, bw + Resort::GREEN, dist));
+                let park = self.resort.as_ref().map_or(0.0, |r| smoothstep(r.park.0 - 10.0, r.park.0, p.y) * (1.0 - smoothstep(r.park.1, r.park.1 + 10.0, p.y)) * smoothstep(bw + Resort::HOTELS - 5.0, bw + Resort::HOTELS, dist));
+                town.max(rw * paved * (1.0 - green) * (1.0 - park))
+            } else {
+                town
+            }
         };
         let rock = smoothstep(1.15, 1.5, slope + 0.2 * (n2 - 0.5)) + smoothstep(2400.0, 2700.0, h + 200.0 * n1);
         // forest: thick on the hills, with clearings; little on the flat farmland
@@ -1204,7 +1445,8 @@ impl Hills {
         let open = self.clearing_at(p);
         let keep = (1.0 - gravel) * (1.0 - beach) * (1.0 - town) * (1.0 - open);
         // street trees and gardens in town
-        let forest = (forest * keep * (1.0 - tea)).max(town * 0.2 * smoothstep(0.3, 0.7, n2)).min(1.0 - rock.min(1.0));
+        let street_trees = if def.resort { 0.35 } else { 0.2 };
+        let forest = (forest * keep * (1.0 - tea)).max(town * street_trees * smoothstep(0.3, 0.7, n2)).min(1.0 - rock.min(1.0));
         (
             [forest, fields * keep * (1.0 - gardens * 0.5), town, tea * keep],
             [gravel, beach * (h > -1.0) as i32 as f32, rock.min(1.0), gardens * (1.0 - town)],
@@ -1246,6 +1488,11 @@ impl Hills {
             self.grid_height(p + Vec2::X * e) - self.grid_height(p - Vec2::X * e),
             self.grid_height(p + Vec2::Y * e) - self.grid_height(p - Vec2::Y * e),
         ) / (2.0 * e)
+    }
+
+    /// The coastline x at z.
+    pub fn coast_x(&self, z: f32) -> f32 {
+        coast(&self.def, z)
     }
 
     pub fn coast_distance(&self, p: Vec2) -> f32 {
@@ -1326,7 +1573,36 @@ impl Hills {
                     r.level - 0.25 + bars * smoothstep(half_w, half_w + 8.0, r.dist)
                 };
                 let k = smoothstep(half_g, half_g + 25.0, r.dist);
-                h = bed + (h - bed) * k;
+                let carved = bed + (h - bed) * k;
+                // out past the waterline the river only deepens the sea bed, never builds bars
+                h = if x < coast(&self.def, z) + 2.0 { carved.min(h) } else { carved };
+            }
+        }
+        // the beach stays dry above the waterline (no puddles the sea would show up in)
+        {
+            let dist = x - coast(&self.def, z);
+            let bw = self.def.beach_width as f32;
+            if dist > 1.0 && dist < bw * 1.4 && !on_river {
+                h = h.max(0.25 + 2.0 * (dist - 1.0) / bw * smoothstep(1.0, 6.0, dist));
+            }
+        }
+        // a resort's sea front: the beach rising to the foot of the seawall, the promenade
+        // level and flat behind it
+        let rw = self.resort_weight(z);
+        if rw > 0.0 && !on_river {
+            let bw = self.def.beach_width as f32;
+            let dist = x - coast(&self.def, z);
+            if dist > -3.0 && dist < bw + 140.0 {
+                let profile = if dist < bw {
+                    2.2 * dist.max(0.0) / bw - 0.4 * (1.0 - smoothstep(-3.0, 0.0, dist))
+                } else if dist < bw + Resort::WALL {
+                    // (under the stepped seawall, a little below its steps)
+                    1.9 + (Resort::TOP - 2.3) * (dist - bw) / Resort::WALL
+                } else {
+                    Resort::TOP
+                };
+                let k = rw * (1.0 - smoothstep(bw + 90.0, bw + 140.0, dist)) * smoothstep(-3.0, 1.0, dist);
+                h = h + (profile - h) * k;
             }
         }
         // roads cross rivers on bridges: never fill the river bed
@@ -1383,6 +1659,29 @@ impl Hills {
                 };
                 if depth > 0.0 && best.is_none_or(|b| depth > b.1) {
                     best = Some((rot * n, depth));
+                }
+            }
+        }
+        if let (Some(r), Some(list)) = (&self.resort, self.pine_grid.get(&((p.x / 32.0).floor() as i32, (p.z / 32.0).floor() as i32))) {
+            for &k in list {
+                let (b, ht) = r.pines[k as usize];
+                // trunk, and the umbrella crown up top
+                let crown = b + Vec3::Y * (ht - 1.5);
+                let rel = p - crown;
+                let e = Vec3::new(rel.x / (ht * 0.33), rel.y / 1.8, rel.z / (ht * 0.33));
+                let (n, depth) = if e.length() < 1.0 + radius / 2.0 {
+                    (e.normalize_or_zero(), radius + (1.0 - e.length()) * 1.8)
+                } else {
+                    let d = Vec2::new(p.x - b.x, p.z - b.z);
+                    let dist = d.length();
+                    if p.y > b.y && p.y < b.y + ht && dist < radius + 0.35 {
+                        ((d / dist.max(1e-4)).extend(0.0).xzy(), radius + 0.35 - dist)
+                    } else {
+                        continue;
+                    }
+                };
+                if depth > 0.0 && best.is_none_or(|bb| depth > bb.1) {
+                    best = Some((n, depth));
                 }
             }
         }

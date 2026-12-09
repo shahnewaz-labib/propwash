@@ -72,7 +72,7 @@ impl Default for CloudsDef {
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct LayerDef {
-    /// "cumulus", "stratocumulus", "stratus" or "altostratus".
+    /// "cumulus", "stratocumulus", "altocumulus", "stratus", "altostratus" or "cirrus".
     pub kind: String,
     /// Cloud base and the highest tops (m above sea level).
     pub base: f32,
@@ -122,8 +122,8 @@ impl Default for LayerDef {
 impl LayerDef {
     fn kind_index(&self) -> f32 {
         match self.kind.as_str() {
-            "stratus" | "altostratus" => 0.0,
-            "stratocumulus" => 1.0,
+            "stratus" | "altostratus" | "cirrus" => 0.0,
+            "stratocumulus" | "altocumulus" => 1.0,
             _ => 2.0,
         }
     }
@@ -131,6 +131,8 @@ impl LayerDef {
     fn shape(&self) -> (f32, f32, f32) {
         let (tile, detail, erode) = match self.kind.as_str() {
             "stratus" => (14_000.0, 900.0, 0.18),
+            "cirrus" => (9_000.0, 700.0, 0.6),
+            "altocumulus" => (3_000.0, 260.0, 0.42),
             "altostratus" => (22_000.0, 1400.0, 0.22),
             "stratocumulus" => (6_000.0, 420.0, 0.36),
             _ => (5_600.0, 260.0, 0.45),
@@ -163,6 +165,8 @@ pub struct CloudUniform {
     pub la: [Vec4; 3],
     /// per layer: kind, shape tile (m), detail tile (m), detail erosion
     pub lb: [Vec4; 3],
+    /// per layer: x = streak stretch (1 = none), y = streak direction (radians)
+    pub lc: [Vec4; 3],
     /// The shadow map lies in the plane through `shadow.xyz` facing the sun (the sun light's
     /// own frame, as Bevy projects a light texture): w = half size (m)
     pub shadow: Vec4,
@@ -589,6 +593,9 @@ fn update_clouds(
         let (tile, detail, erode) = l.shape();
         u.la[i] = Vec4::new(l.base, l.top, 1.0, l.density);
         u.lb[i] = Vec4::new(l.kind_index(), tile, detail, erode);
+        // cirrus: long streaks along the wind
+        let stretch = if l.kind == "cirrus" { 5.0 } else { 1.0 };
+        u.lc[i] = Vec4::new(stretch, def.wind[1].atan2(def.wind[0]), 0.0, 0.0);
     }
     let texel = 2.0 * SHADOW_HALF / SHADOW_RES as f32;
     let local = frame.2.inverse() * camp;

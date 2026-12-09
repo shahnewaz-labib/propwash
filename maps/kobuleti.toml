@@ -1,0 +1,74 @@
+# Kobuleti beach: a long, straight pebble beach on the Black Sea, the sea flat calm. Launch on
+# the pebbles up the coast from a river mouth where an excavator is digging gravel, then fly
+# along the beach to the resort: a stepped seawall, a promenade with a red cycle lane and stone
+# pines, hotel towers along the sea boulevard (several still going up, cranes beside them), a
+# pine park; behind it all a wide plain and snowy mountains far off. A fishing boat lies
+# offshore, thin high cloud overhead. (After "4K FPV fixed wing beach relax" by FPV drones
+# adventures.) Physically based sky, real-time sun and shadows, volumetric clouds.
+
+name = "Kobuleti Beach"
+spawn = [0.0, 0.0]
+pilot = [-4.0, 1.7, 3.0]
+
+[terrain]
+style = "hills"
+sea_state = 0.35
+seabed = [0.2, 0.21, 0.19]
+
+[terrain.hills]
+seed = 7
+coast_x = -2600
+plain_width = 4300
+hill_height = 420
+mountain_height = 2900
+mountain_distance = 8500
+coast_wiggle = 22
+beach_width = 62
+resort = true
+launch = "beach"
+houses = 6500
+hill_roads = 18
+snow_line = 2150
+shore_slope = 15
+
+[atmosphere]
+exposure = 14.3
+shadow_distance = 1100.0
+first_cascade = 25.0
+haze = 1.8
+visibility = 45000.0
+sky_light = 2.6
+
+[sun]
+elevation = 27.0
+azimuth = 160.0             # south-south-east: a late-autumn morning
+illuminance = 115000.0
+color = [1.0, 0.95, 0.87]
+
+[clouds]
+wind = [3.0, 0.5]
+visibility = 80000.0
+shadows = true
+
+# thin, streaky high cloud (cirrus and cirrocumulus)
+[[clouds.layer]]
+kind = "cirrus"
+base = 6800.0
+top = 7400.0
+coverage = 0.22
+variation = 0.3
+patch_size = 14000.0
+density = 0.05
+seed = 2
+
+# patches of altocumulus
+[[clouds.layer]]
+kind = "altocumulus"
+base = 3900.0
+top = 4300.0
+coverage = 0.12
+variation = 0.25
+patch_size = 9000.0
+density = 0.35
+scale = 0.5
+seed = 5

@@ -38,6 +38,10 @@ pub struct TerrainDef {
     pub cells: u32,
     pub detail: f32,
     pub sea_level: f32,
+    /// How big the waves and the surf are (1 = a moderate swell, 0.3 = flat calm).
+    pub sea_state: f32,
+    /// Colour of the sea bed seen through shallow water (linear rgb): sand, or grey pebbles.
+    pub seabed: [f32; 3],
     /// The bay: the beach curves this far inland at x = 0, and the bay is about this wide.
     pub bay_depth: f32,
     pub bay_width: f32,
@@ -64,6 +68,8 @@ impl Default for TerrainDef {
             cells: 820,
             detail: 0.5,
             sea_level: 0.0,
+            sea_state: 1.0,
+            seabed: [0.5, 0.43, 0.3],
             bay_depth: 60.0,
             bay_width: 170.0,
             beach_width: 50.0,
@@ -539,10 +545,12 @@ const DEPTH_MAX: f32 = 16.0;
 
 #[derive(Clone, Copy, Default, ShaderType, Debug)]
 pub struct WaterParams {
-    /// x = sea level, y = depth map reach (m), z = depth map max depth (m), w = unused
+    /// x = sea level, y = depth map reach (m), z = depth map max depth (m), w = sea state (0 = 1)
     pub a: Vec4,
     /// xy = depth map centre (world xz), z = reach along z if different from x (0 = same)
     pub b: Vec4,
+    /// rgb = sea bed colour (0 = sand)
+    pub c: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
@@ -691,7 +699,7 @@ fn spawn_outdoor(
         let water = water_mats.add(WaterMaterial {
             base: StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.06, reflectance: 0.35, ..default() },
             extension: WaterExt {
-                params: WaterParams { a: Vec4::new(0.0, 700.0, DEPTH_MAX, 0.0), b: Vec4::new(centre.x, centre.y, half_z, 0.0) },
+                params: WaterParams { a: Vec4::new(0.0, 700.0, DEPTH_MAX, t.def.sea_state), b: Vec4::new(centre.x, centre.y, half_z, 0.0), c: Vec3::from(t.def.seabed).extend(0.0) },
                 depth,
             },
         });
@@ -721,8 +729,9 @@ fn spawn_outdoor(
         base: StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.06, reflectance: 0.35, ..default() },
         extension: WaterExt {
             params: WaterParams {
-                a: Vec4::new(t.sea_level(), DEPTH_REACH, DEPTH_MAX, 0.0),
+                a: Vec4::new(t.sea_level(), DEPTH_REACH, DEPTH_MAX, t.def.sea_state),
                 b: Vec4::new(t.def.center[0], t.def.center[1], 0.0, 0.0),
+                c: Vec3::from(t.def.seabed).extend(0.0),
             },
             depth,
         },

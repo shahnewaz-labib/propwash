@@ -25,6 +25,8 @@ struct Clouds {
     la: array<vec4<f32>, 3>,
     // kind, shape tile, detail tile, detail erosion
     lb: array<vec4<f32>, 3>,
+    // x = streak stretch, y = streak direction
+    lc: array<vec4<f32>, 3>,
     // shadow map plane (facing the sun) centre, w = half size
     shadow: vec4<f32>,
     shadow_x: vec4<f32>,
@@ -123,7 +125,15 @@ fn density_lod(p: vec3<f32>, li: u32, h: f32, detail: bool, lod: f32) -> f32 {
     if cov + probe < 0.004 {
         return 0.0;
     }
-    let q = (p + vec3<f32>(cl.wind.x, 0.0, cl.wind.y)) / b.y + vec3<f32>(f32(li) * 0.37);
+    var q = (p + vec3<f32>(cl.wind.x, 0.0, cl.wind.y)) / b.y + vec3<f32>(f32(li) * 0.37);
+    let st = cl.lc[li];
+    if st.x > 1.0 {
+        // streaks: squash the noise across the streak direction
+        let d = vec2<f32>(cos(st.y), sin(st.y));
+        let along = dot(q.xz, d);
+        let across = dot(q.xz, vec2<f32>(-d.y, d.x));
+        q = vec3<f32>(along / st.x, q.y, across);
+    }
     let n = textureSampleLevel(shape_t, repeat_s, q, 0.0);
     let prof = profile(b.x, h + select(0.0, -0.05 + 0.1 * (1.0 + lod), lod < 0.0), w.a);
     if prof <= 0.0 {

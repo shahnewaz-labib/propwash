@@ -14,8 +14,10 @@ import bevy_pbr::render::{
 struct WaterParams {
     // x = sea level, y = depth map reach (m), z = depth map max depth (m)
     a: vec4<f32>,
-    // xy = depth map centre (world xz)
+    // xy = depth map centre (world xz), z = reach along z
     b: vec4<f32>,
+    // rgb = sea bed colour (0 = sand)
+    c: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> water: WaterParams;
@@ -40,7 +42,7 @@ fn vnoise(p: vec2<f32>) -> f32 {
 }
 
 // Slope (dh/dx, dh/dz) of the wave field. Short waves fade out with distance (no shimmer).
-fn wave_slope(p: vec2<f32>, t: f32, dist: f32, calm: f32) -> vec2<f32> {
+fn wave_slope(p: vec2<f32>, t: f32, dist: f32, calm: f32, state: f32) -> vec2<f32> {
     var g = vec2<f32>(0.0);
     // (direction angle in radians from +X, wavelength m, steepness)
     let waves = array<vec3<f32>, 16>(
@@ -70,7 +72,8 @@ fn wave_slope(p: vec2<f32>, t: f32, dist: f32, calm: f32) -> vec2<f32> {
         let d = vec2<f32>(cos(w.x), sin(w.x));
         let fade = 1.0 - smoothstep(w.y * 30.0, w.y * 160.0, dist);
         // long swell calms down over the shallows (the energy goes into the breakers)
-        let amp = w.z * fade * mix(1.0, 0.35, calm * step(2.0, w.y));
+        // (a calm sea: the long swell nearly gone, the ripples less so)
+        let amp = w.z * fade * mix(1.0, 0.35, calm * step(2.0, w.y)) * mix(state, sqrt(state), step(w.y, 2.0));
         g += d * amp * cos(k * dot(d, wp) - omega * t + f32(i) * 1.7);
     }
     return g;
@@ -98,13 +101,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // Waves. Far away they're smaller than a pixel: the sea turns into a slightly rough mirror.
     let far = smoothstep(40.0, 600.0, dist);
-    let g = wave_slope(p, t, dist, shallow) * (1.0 - 0.75 * far);
+    let state = select(1.0, water.a.w, water.a.w > 0.0);
+    let g = wave_slope(p, t, dist, shallow, state) * (1.0 - 0.75 * far);
     var N = normalize(vec3<f32>(-g.x, 1.0, -g.y));
 
     // Colour seen through the water: sand fading into blue-green with depth along the view ray.
     let path = depth * (1.0 + 1.0 / max(V.y, 0.2));
     let trans = exp(-path * vec3<f32>(0.42, 0.085, 0.06));
-    let sand = vec3<f32>(0.5, 0.43, 0.3);
+    let sand = select(vec3<f32>(0.5, 0.43, 0.3), water.c.rgb, water.c.r + water.c.g > 0.0);
     // caustics: interfering warped ripples, bright where they line up (no grid alignment)
     let a = p * 1.4;
     let w1 = sin(dot(a, vec2<f32>(0.83, 0.55)) * 2.3 + sin(dot(a, vec2<f32>(-0.4, 0.92)) * 1.7 + t * 0.9) * 1.3 + t * 0.8);
@@ -118,7 +122,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Foam: breaking-wave bands rolling towards the beach, and the swash line at the edge.
     let wobble = vnoise(p * 0.25 + vec2<f32>(0.0, t * 0.05)) * 0.6 + vnoise(p * 1.1) * 0.25;
     let phase = fract(depth * 0.75 + t * 0.11 + wobble);
-    let breaker = smoothstep(0.82, 0.97, phase) * (1.0 - smoothstep(0.15, 1.8, depth)) * smoothstep(0.0, 0.08, depth);
+    let breaker = smoothstep(0.82, 0.97, phase) * (1.0 - smoothstep(0.15, 0.3 + 1.5 * state, depth)) * smoothstep(0.0, 0.08, depth);
     let lace = smoothstep(0.35, 0.75, vnoise(p * 3.0 + t * 0.3) * 0.7 + vnoise(p * 9.0 - t * 0.2) * 0.3);
     let edge = (1.0 - smoothstep(0.0, 0.1 + 0.08 * wobble, depth));
     let foam = clamp(breaker * (0.4 + 0.6 * lace) + edge * (0.5 + 0.5 * lace), 0.0, 1.0);

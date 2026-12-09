@@ -352,7 +352,7 @@ pub fn spawn_hills(
         extension: LandExt {
             params: LandParams {
                 rect: Vec4::new(origin.x, origin.y, size, h.def.seed as f32),
-                trees: Vec4::new(TREE_RANGE, TREE_CELL, 0.0, 0.0),
+                trees: Vec4::new(TREE_RANGE, TREE_CELL, 0.0, h.def.snow_line as f32),
             },
             cover_a: images.add(cover_image(h.cover.res, &h.cover.a)),
             cover_b: images.add(cover_image(h.cover.res, &h.cover.b)),
@@ -918,6 +918,13 @@ fn srgb(r: f32, g: f32, b: f32) -> Vec3 {
 /// One house: plastered walls on a plinth (hillside houses stand on a concrete base), windows,
 /// and a hip or gable roof in tile, tin or slate.
 fn house(b: &mut Builder, h: &Hills, o: &House, origin: Vec3) {
+    match o.kind {
+        crate::hills::KIND_HOTEL_WHITE | crate::hills::KIND_HOTEL_GLASS | crate::hills::KIND_HOTEL_PASTEL | crate::hills::KIND_HOTEL_FRAME => return hotel(b, h, o, origin),
+        crate::hills::KIND_CRANE => return crane(b, h, o, origin),
+        crate::hills::KIND_BOAT => return boat(b, o, origin),
+        crate::hills::KIND_EXCAVATOR => return excavator(b, h, o, origin),
+        _ => {}
+    }
     let s = o.style;
     let walls = [srgb(0.93, 0.92, 0.88), srgb(0.95, 0.93, 0.85), srgb(0.9, 0.88, 0.84), srgb(0.88, 0.85, 0.75), srgb(0.7, 0.69, 0.67), srgb(0.93, 0.85, 0.74), srgb(0.84, 0.87, 0.9), srgb(0.9, 0.8, 0.7), srgb(0.78, 0.84, 0.78), srgb(0.6, 0.6, 0.6)];
     let roofs = [srgb(0.55, 0.2, 0.13), srgb(0.6, 0.25, 0.15), srgb(0.48, 0.18, 0.12), srgb(0.35, 0.35, 0.37), srgb(0.25, 0.42, 0.48), srgb(0.28, 0.4, 0.3), srgb(0.62, 0.32, 0.2), srgb(0.7, 0.72, 0.74)];
@@ -1010,6 +1017,21 @@ fn spawn_static(
         let t = ((o.pos.x / 1000.0).floor() as i32, (o.pos.z / 1000.0).floor() as i32);
         let origin = Vec3::new(t.0 as f32 * 1000.0, 0.0, t.1 as f32 * 1000.0);
         house(tiles.entry(t).or_default(), h, o, origin);
+    }
+    // a resort's sea front and stone pines (per 1 km tile too)
+    if let Some(rs) = &h.resort {
+        for (k, (base, ht)) in rs.pines.iter().enumerate() {
+            let t = ((base.x / 1000.0).floor() as i32, (base.z / 1000.0).floor() as i32);
+            let origin = Vec3::new(t.0 as f32 * 1000.0, 0.0, t.1 as f32 * 1000.0);
+            pine(tiles.entry(t).or_default(), *base - origin, *ht, k as u32);
+        }
+        let mut front = Builder::default();
+        let o = Vec3::new(h.coast_x(rs.z0), 0.0, rs.z0);
+        resort_front(&mut front, h, o);
+        gravel_heaps(&mut front, h, o);
+        if let Some(m) = front.mesh() {
+            commands.spawn((HillsEntity, crate::world::MapEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(vc.clone()), Transform::from_translation(o)));
+        }
     }
     for (t, b) in tiles {
         if let Some(m) = b.mesh() {
@@ -1115,7 +1137,7 @@ fn spawn_static(
     let river_mat = water_mats.add(crate::terrain::WaterMaterial {
         base: StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.08, reflectance: 0.3, ..default() },
         extension: crate::terrain::WaterExt {
-            params: crate::terrain::WaterParams { a: Vec4::new(-1000.0, 1.0e6, 16.0, 0.0), b: Vec4::ZERO },
+            params: crate::terrain::WaterParams { a: Vec4::new(-1000.0, 1.0e6, 16.0, 0.0), b: Vec4::ZERO, c: Vec4::ZERO },
             depth: one,
         },
     });
@@ -1142,7 +1164,10 @@ fn spawn_static(
         }
     }
 
-    // the launch site: pampas grass, a parked car, a power pole
+    // the launch site: pampas grass, a parked car, a power pole (not on a beach)
+    if h.def.launch == "beach" {
+        return;
+    }
     let mut b = Builder::default();
     let sp = h.spawn;
     let mut rng = 12345u32;
@@ -1294,4 +1319,336 @@ fn road_texture() -> Image {
         ..default()
     });
     img
+}
+
+
+// ---------------------------------------------------------------------------
+// Seaside resort: hotels, cranes, boats, the excavator, the promenade, stone pines
+// ---------------------------------------------------------------------------
+
+/// The ground under a footprint: (highest, lowest).
+fn footprint_ground(h: &Hills, o: &House) -> (f32, f32) {
+    let r = Quat::from_rotation_y(o.yaw);
+    let half = Vec3::new(o.size.x * 0.5, 0.0, o.size.y * 0.5);
+    let (mut hi, mut lo) = (f32::MIN, f32::MAX);
+    for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (0.0, 0.0)] {
+        let p = o.pos + r * Vec3::new(x * half.x, 0.0, z * half.z);
+        let g = h.height(p.x, p.z);
+        hi = hi.max(g);
+        lo = lo.min(g);
+    }
+    (hi, lo)
+}
+
+/// A hotel tower facing the sea (its local -x side): white with balcony bands, a glass
+/// curtain wall, pastel render with a window grid, or a bare concrete frame going up.
+fn hotel(b: &mut Builder, h: &Hills, o: &House, origin: Vec3) {
+    use crate::hills::{KIND_HOTEL_FRAME, KIND_HOTEL_GLASS, KIND_HOTEL_PASTEL};
+    let s = o.style;
+    let r = Quat::from_rotation_y(o.yaw);
+    let ax = r * Vec3::X; // inland
+    let az = r * Vec3::Z; // along the coast
+    let (hx, hz) = (o.size.x * 0.5, o.size.y * 0.5);
+    let (floor, low) = footprint_ground(h, o);
+    let c = Vec3::new(o.pos.x, 0.0, o.pos.z) - origin;
+    let storey = 3.1;
+    let base = floor + 0.4;
+    let height = storey * o.floors as f32;
+    let concrete = srgb(0.62, 0.61, 0.58);
+    // plinth down to the lowest ground
+    b.cuboid(c + Vec3::Y * ((floor + low) * 0.5 - 0.4), Vec3::new(hx + 0.3, (floor - low) * 0.5 + 1.2, hz + 0.3), o.yaw, srgb(0.5, 0.49, 0.47), srgb(0.5, 0.49, 0.47));
+    let glass = [srgb(0.2, 0.25, 0.3), srgb(0.16, 0.2, 0.24), srgb(0.26, 0.3, 0.33)][(s % 3) as usize];
+    if o.kind == KIND_HOTEL_FRAME {
+        // slabs and columns; the lowest floors bricked in, the top ones not yet poured
+        let built = (o.floors as f32 * (0.6 + 0.35 * ((s % 7) as f32 / 7.0))) as u32;
+        let cols_x = ((o.size.x / 6.0).ceil() as i32).max(2);
+        let cols_z = ((o.size.y / 6.0).ceil() as i32).max(2);
+        for fl in 0..=built {
+            let y = base + fl as f32 * storey;
+            b.cuboid(c + Vec3::Y * y, Vec3::new(hx, 0.12, hz), o.yaw, concrete, concrete);
+            if fl == built {
+                break;
+            }
+            for i in 0..=cols_x {
+                for j in 0..=cols_z {
+                    if i != 0 && i != cols_x && j != 0 && j != cols_z && (i + j) % 2 == 1 {
+                        continue;
+                    }
+                    let at = c + ax * (-hx + i as f32 * o.size.x / cols_x as f32) + az * (-hz + j as f32 * o.size.y / cols_z as f32);
+                    b.cuboid(at + Vec3::Y * (y + storey * 0.5), Vec3::new(0.25, storey * 0.5, 0.25), o.yaw, concrete * 0.95, concrete);
+                }
+            }
+            if fl < built / 3 {
+                // brick infill with dark window holes
+                let brick = srgb(0.5, 0.3, 0.24);
+                b.cuboid(c + Vec3::Y * (y + storey * 0.5), Vec3::new(hx - 0.3, storey * 0.5 - 0.15, hz - 0.3), o.yaw, brick, brick);
+            }
+        }
+        // the lift core sticking up
+        b.cuboid(c + Vec3::Y * (base + built as f32 * storey + 3.0), Vec3::new(2.5, 3.0, 3.0), o.yaw, concrete * 0.9, concrete);
+        return;
+    }
+    let (wall, band) = match o.kind {
+        KIND_HOTEL_GLASS => {
+            let tints = [srgb(0.22, 0.3, 0.36), srgb(0.3, 0.36, 0.38), srgb(0.18, 0.24, 0.3)];
+            (tints[(s % 3) as usize], srgb(0.85, 0.86, 0.86))
+        }
+        KIND_HOTEL_PASTEL => {
+            let p = [srgb(0.93, 0.7, 0.62), srgb(0.95, 0.85, 0.65), srgb(0.75, 0.83, 0.86), srgb(0.9, 0.62, 0.55), srgb(0.86, 0.88, 0.8)];
+            (p[(s % 5) as usize], srgb(0.95, 0.95, 0.93))
+        }
+        _ => {
+            let w = [srgb(0.94, 0.94, 0.92), srgb(0.92, 0.9, 0.85), srgb(0.88, 0.89, 0.9)];
+            (w[(s % 3) as usize], srgb(0.96, 0.96, 0.95))
+        }
+    };
+    b.cuboid(c + Vec3::Y * (base + height * 0.5), Vec3::new(hx, height * 0.5, hz), o.yaw, wall, srgb(0.5, 0.5, 0.5));
+    // rooftop: lift housing and a parapet
+    b.cuboid(c + ax * (hx * 0.3) + Vec3::Y * (base + height + 1.6), Vec3::new(2.2, 1.6, 3.0), o.yaw, band, band);
+    let face = |b: &mut Builder, along: Vec3, out: Vec3, len: f32, centre: Vec3, sea: bool| {
+        let n = ((len - 1.0) / 3.4).floor().max(1.0) as i32;
+        for fl in 0..o.floors {
+            let y = base + fl as f32 * storey;
+            if o.kind == KIND_HOTEL_GLASS {
+                // floor lines on the glass
+                let m = centre + out * 0.03 + Vec3::Y * (y + 0.05);
+                b.quad(m - along * len * 0.5, m + along * len * 0.5, m + along * len * 0.5 + Vec3::Y * 0.35, m - along * len * 0.5 + Vec3::Y * 0.35, band);
+                continue;
+            }
+            for k in 0..n {
+                let t = (k as f32 + 0.5) / n as f32 - 0.5;
+                let m = centre + along * (t * (len - 1.0)) + out * 0.04 + Vec3::Y * (y + 0.8);
+                let (w2, hh) = (0.75, 1.7);
+                b.quad(m - along * w2, m + along * w2, m + along * w2 + Vec3::Y * hh, m - along * w2 + Vec3::Y * hh, glass);
+            }
+            // balconies along the sea side (white: every floor; pastel: some)
+            if sea && fl > 0 && (o.kind != KIND_HOTEL_PASTEL || (s + fl) % 3 != 0) {
+                let at = centre + out * 0.7 + Vec3::Y * (y + 0.05);
+                let yaw = along.x.atan2(along.z);
+                b.cuboid(at, Vec3::new(0.7, 0.1, len * 0.47), yaw, band, band);
+                // railing: a glass/steel strip
+                let rail = at + out * 0.65 + Vec3::Y * 0.5;
+                b.quad(rail - along * len * 0.47 - Vec3::Y * 0.45, rail + along * len * 0.47 - Vec3::Y * 0.45, rail + along * len * 0.47 + Vec3::Y * 0.45, rail - along * len * 0.47 + Vec3::Y * 0.45, srgb(0.55, 0.6, 0.62));
+            }
+        }
+    };
+    face(b, az, -ax, o.size.y, c - ax * hx, true);
+    face(b, -az, ax, o.size.y, c + ax * hx, false);
+    face(b, ax, az, o.size.x, c + az * hz, false);
+    face(b, -ax, -az, o.size.x, c - az * hz, false);
+}
+
+/// A tower crane: lattice mast, jib with trolley, counter jib and counterweights, cab.
+fn crane(b: &mut Builder, h: &Hills, o: &House, origin: Vec3) {
+    let c = Vec3::new(o.pos.x, h.height(o.pos.x, o.pos.z), o.pos.z) - origin;
+    let height = 3.1 * o.floors as f32;
+    let col = if o.style % 2 == 0 { srgb(0.9, 0.72, 0.1) } else { srgb(0.85, 0.85, 0.82) };
+    let w = 0.8;
+    // corner posts and cross bracing
+    for (x, z) in [(-w, -w), (w, -w), (w, w), (-w, w)] {
+        b.cuboid(c + Vec3::new(x, height * 0.5, z), Vec3::new(0.09, height * 0.5, 0.09), 0.0, col, col);
+    }
+    let mut y = 0.0;
+    while y < height {
+        for (a0, a1) in [(Vec3::new(-w, 0.0, -w), Vec3::new(w, 0.0, -w)), (Vec3::new(w, 0.0, -w), Vec3::new(w, 0.0, w)), (Vec3::new(w, 0.0, w), Vec3::new(-w, 0.0, w)), (Vec3::new(-w, 0.0, w), Vec3::new(-w, 0.0, -w))] {
+            let (p0, p1) = (c + a0 + Vec3::Y * y, c + a1 + Vec3::Y * (y + 2.4));
+            let n = (a1 - a0).normalize().cross(Vec3::Y) * 0.0;
+            let t = Vec3::Y * 0.06;
+            b.quad(p0 - t + n, p1 - t + n, p1 + t + n, p0 + t + n, col);
+            b.quad(p1 - t, p0 - t, p0 + t, p1 + t, col);
+        }
+        y += 2.4;
+    }
+    let r = Quat::from_rotation_y(o.yaw);
+    let fwd = r * Vec3::Z;
+    let top = c + Vec3::Y * height;
+    // jib and counter jib
+    b.cuboid(top + fwd * 20.0 + Vec3::Y * 0.6, Vec3::new(0.6, 0.6, 21.0), o.yaw, col, col);
+    b.cuboid(top - fwd * 7.0 + Vec3::Y * 0.6, Vec3::new(0.7, 0.5, 7.0), o.yaw, col, col);
+    b.cuboid(top - fwd * 12.0 + Vec3::Y * 0.2, Vec3::new(1.2, 1.2, 1.6), o.yaw, srgb(0.5, 0.5, 0.5), srgb(0.5, 0.5, 0.5));
+    // apex and the cab
+    b.cuboid(top + Vec3::Y * 3.5, Vec3::new(0.4, 3.0, 0.4), o.yaw, col, col);
+    b.cuboid(top + fwd * 1.4 - Vec3::Y * 0.6, Vec3::new(0.9, 0.9, 0.9), o.yaw, srgb(0.15, 0.18, 0.2), col);
+    // the hook block on its cable
+    let hook = top + fwd * (12.0 + (o.style % 20) as f32);
+    let drop = 6.0 + (o.style % 13) as f32 * 2.0;
+    b.cuboid(hook - Vec3::Y * drop * 0.5, Vec3::new(0.03, drop * 0.5, 0.03), 0.0, srgb(0.1, 0.1, 0.1), srgb(0.1, 0.1, 0.1));
+    b.cuboid(hook - Vec3::Y * drop, Vec3::new(0.3, 0.4, 0.3), 0.0, srgb(0.9, 0.5, 0.1), srgb(0.9, 0.5, 0.1));
+}
+
+/// A fishing boat (red hull, white superstructure) afloat at sea level.
+fn boat(b: &mut Builder, o: &House, origin: Vec3) {
+    let c = Vec3::new(o.pos.x, 0.0, o.pos.z) - origin;
+    let r = Quat::from_rotation_y(o.yaw);
+    let (hw, hl) = (o.size.x * 0.5, o.size.y * 0.5);
+    let p = |x: f32, y: f32, z: f32| c + r * Vec3::new(x, y, z);
+    let red = srgb(0.62, 0.1, 0.08);
+    let white = srgb(0.92, 0.92, 0.9);
+    // hull: sides tapering to the bow, a flat transom
+    let (keel, deck) = (-1.6, 1.6);
+    let bow = hl;
+    let sides = [(-hw, -hl), (-hw, hl * 0.45), (0.0, bow), (hw, hl * 0.45), (hw, -hl)];
+    for k in 0..sides.len() - 1 {
+        let (x0, z0) = sides[k];
+        let (x1, z1) = sides[k + 1];
+        b.quad(p(x0 * 0.7, keel, z0), p(x1 * 0.7, keel, z1), p(x1, 0.2, z1), p(x0, 0.2, z0), red);
+        b.quad(p(x0, 0.2, z0), p(x1, 0.2, z1), p(x1, deck + if k == 1 || k == 2 { 0.6 } else { 0.0 }, z1), p(x0, deck + if k == 1 || k == 2 { 0.6 } else { 0.0 }, z0), white);
+    }
+    b.quad(p(hw, keel, -hl), p(-hw, keel, -hl), p(-hw, deck, -hl), p(hw, deck, -hl), white);
+    // deck
+    b.quad(p(-hw, deck, -hl), p(hw, deck, -hl), p(hw, deck, hl * 0.45), p(-hw, deck, hl * 0.45), srgb(0.45, 0.42, 0.38));
+    // superstructure and wheelhouse, a mast and a boom
+    b.cuboid(p(0.0, deck + 1.5, -hl * 0.35), Vec3::new(hw * 0.8, 1.5, hl * 0.28), o.yaw, white, white);
+    b.cuboid(p(0.0, deck + 4.1, -hl * 0.4), Vec3::new(hw * 0.65, 1.1, hl * 0.16), o.yaw, white, srgb(0.3, 0.3, 0.3));
+    b.cuboid(p(0.0, deck + 4.3, -hl * 0.4 + hl * 0.165), Vec3::new(hw * 0.6, 0.45, 0.02), o.yaw, srgb(0.06, 0.08, 0.1), srgb(0.06, 0.08, 0.1));
+    b.cuboid(p(0.0, deck + 7.5, -hl * 0.1), Vec3::new(0.12, 3.5, 0.12), o.yaw, white, white);
+    b.cuboid(p(0.0, deck + 5.0, hl * 0.2), Vec3::new(0.1, 0.1, hl * 0.3), o.yaw, srgb(0.85, 0.55, 0.1), srgb(0.85, 0.55, 0.1));
+}
+
+/// A yellow tracked excavator, boom out over the gravel.
+fn excavator(b: &mut Builder, h: &Hills, o: &House, origin: Vec3) {
+    let g = h.height(o.pos.x, o.pos.z);
+    let c = Vec3::new(o.pos.x, g, o.pos.z) - origin;
+    let r = Quat::from_rotation_y(o.yaw);
+    let p = |x: f32, y: f32, z: f32| c + r * Vec3::new(x, y, z);
+    let yellow = srgb(0.95, 0.72, 0.06);
+    let dark = srgb(0.08, 0.08, 0.08);
+    for sx in [-1.25f32, 1.25] {
+        b.cuboid(p(sx, 0.45, 0.0), Vec3::new(0.38, 0.45, 2.3), o.yaw, dark, dark);
+    }
+    b.cuboid(p(0.0, 1.35, -0.3), Vec3::new(1.3, 0.5, 1.7), o.yaw, yellow, yellow);
+    b.cuboid(p(0.0, 1.35, -1.9), Vec3::new(1.25, 0.55, 0.35), o.yaw, srgb(0.2, 0.2, 0.2), yellow);
+    // cab with glass
+    b.cuboid(p(-0.55, 2.55, 0.6), Vec3::new(0.5, 0.75, 0.6), o.yaw, srgb(0.15, 0.2, 0.22), yellow);
+    // boom up and out, the arm down, the bucket
+    let (s0, s1, s2) = (p(0.4, 1.9, 1.0), p(0.4, 4.6, 3.8), p(0.4, 1.0, 6.0));
+    for (a, bb, w) in [(s0, s1, 0.32f32), (s1, s2, 0.24)] {
+        let d = (bb - a).normalize();
+        let side = (r * Vec3::X) * w;
+        let up = d.cross(r * Vec3::X).normalize() * w;
+        b.quad(a - side - up, bb - side - up, bb - side + up, a - side + up, yellow);
+        b.quad(a + side + up, bb + side + up, bb + side - up, a + side - up, yellow);
+        b.quad(a - side + up, bb - side + up, bb + side + up, a + side + up, yellow);
+        b.quad(a + side - up, bb + side - up, bb - side - up, a - side - up, yellow);
+    }
+    b.cuboid(s2 - Vec3::Y * 0.4, Vec3::new(0.6, 0.45, 0.5), o.yaw, dark, dark);
+}
+
+/// The resort's sea front: stepped seawall with stepped buttresses, the promenade (paving,
+/// a red cycle lane, lamps, benches), the boulevard's landward pavement.
+fn resort_front(b: &mut Builder, h: &Hills, origin: Vec3) {
+    use crate::hills::Resort;
+    let Some(rs) = &h.resort else { return };
+    let bw = rs.beach;
+    let at = |z: f32, d: f32, y: f32| Vec3::new(h.coast_x(z) + bw + d, y, z) - origin;
+    let concrete = srgb(0.58, 0.57, 0.54);
+    let step = 4.0;
+    let n = ((rs.z1 - rs.z0) / step) as i32;
+    let steps = 6;
+    let paving = srgb(0.66, 0.64, 0.6);
+    let lane = srgb(0.55, 0.2, 0.15);
+    let pave = srgb(0.6, 0.6, 0.58);
+    for i in 0..n {
+        let (za, zb) = (rs.z0 + i as f32 * step, rs.z0 + (i + 1) as f32 * step);
+        if h.river_at(Vec2::new(h.coast_x(za) + bw, za)).is_some_and(|r| r.dist < r.gravel * 0.5 + 20.0) {
+            continue;
+        }
+        // the stepped revetment: risers and treads from the beach up to the promenade
+        for k in 0..steps {
+            let (d0, d1) = (Resort::WALL * k as f32 / steps as f32, Resort::WALL * (k + 1) as f32 / steps as f32);
+            let (y0, y1) = (2.2 + (Resort::TOP - 2.2) * k as f32 / steps as f32 - 0.3, 2.2 + (Resort::TOP - 2.2) * (k + 1) as f32 / steps as f32);
+            let shade = if k % 2 == 0 { 1.0 } else { 0.94 };
+            b.quad(at(za, d0, y0), at(zb, d0, y0), at(zb, d0, y1), at(za, d0, y1), concrete * 0.85 * shade);
+            b.quad(at(za, d0, y1), at(zb, d0, y1), at(zb, d1, y1), at(za, d1, y1), concrete * shade);
+        }
+        // a low parapet on the edge, the paving, the cycle lane, the pavement over the road
+        let y = Resort::TOP + 0.08;
+        b.quad(at(za, Resort::WALL, y), at(zb, Resort::WALL, y), at(zb, Resort::PROM, y), at(za, Resort::PROM, y), paving * if i % 2 == 0 { 1.0 } else { 0.96 });
+        b.quad(at(za, Resort::PROM - 5.5, y + 0.01), at(zb, Resort::PROM - 5.5, y + 0.01), at(zb, Resort::PROM - 3.0, y + 0.01), at(za, Resort::PROM - 3.0, y + 0.01), lane);
+        let yb = h.height(h.coast_x(za) + bw + Resort::BLVD + 6.0, za) + 0.12;
+        b.quad(at(za, Resort::BLVD + 4.2, yb), at(zb, Resort::BLVD + 4.2, yb), at(zb, Resort::HOTELS - 1.0, yb), at(za, Resort::HOTELS - 1.0, yb), pave);
+        if i % 9 == 0 {
+            // stepped buttress jutting out onto the beach
+            let zc = (za + zb) * 0.5;
+            for k in 0..4 {
+                let w = 6.0 - k as f32 * 1.3;
+                let out = 7.0 - k as f32 * 1.6;
+                let yk = 2.2 + k as f32 * 0.55;
+                let c = at(zc, -out * 0.5, yk * 0.5 + 0.1);
+                b.cuboid(c, Vec3::new(out * 0.5, yk * 0.5 + 0.3, w), 0.0, concrete * 0.9, concrete);
+            }
+        }
+        if i % 6 == 0 {
+            // lamp post
+            let base = at(za, Resort::PROM - 1.0, Resort::TOP);
+            b.cuboid(base + Vec3::Y * 2.4, Vec3::new(0.06, 2.4, 0.06), 0.0, srgb(0.15, 0.15, 0.16), srgb(0.15, 0.15, 0.16));
+            b.cuboid(base + Vec3::new(-0.35, 4.75, 0.0), Vec3::new(0.4, 0.08, 0.15), 0.0, srgb(0.15, 0.15, 0.16), srgb(0.9, 0.9, 0.85));
+        }
+        if i % 10 == 5 {
+            // bench facing the sea
+            let base = at(za, Resort::WALL + 1.6, Resort::TOP);
+            b.cuboid(base + Vec3::Y * 0.45, Vec3::new(0.25, 0.05, 0.9), 0.0, srgb(0.4, 0.28, 0.18), srgb(0.4, 0.28, 0.18));
+            b.cuboid(base + Vec3::new(0.3, 0.75, 0.0), Vec3::new(0.04, 0.3, 0.9), 0.0, srgb(0.4, 0.28, 0.18), srgb(0.4, 0.28, 0.18));
+        }
+        // parapet
+        b.cuboid(at((za + zb) * 0.5, Resort::WALL + 0.2, Resort::TOP + 0.3), Vec3::new(0.2, 0.3, step * 0.5), 0.0, concrete, concrete * 1.05);
+    }
+}
+
+/// Stone pines: tall bare trunks with a flat umbrella crown.
+fn pine(b: &mut Builder, base: Vec3, ht: f32, k: u32) {
+    let rnd = |s: u32| ((k.wrapping_mul(2_654_435_761).wrapping_add(s.wrapping_mul(40_503))) >> 8 & 0xffff) as f32 / 65535.0;
+    let lean = Vec3::new(rnd(1) - 0.5, 0.0, rnd(2) - 0.5) * 1.6;
+    let top = base + Vec3::Y * (ht - 2.2) + lean;
+    let bark = srgb(0.36, 0.24, 0.17);
+    let w = 0.22 + ht * 0.012;
+    for (a, bb) in [(Vec3::X, Vec3::Z), (Vec3::Z, -Vec3::X), (-Vec3::X, -Vec3::Z), (-Vec3::Z, Vec3::X)] {
+        b.quad(base + a * w + bb * w, base + bb * w - a * w, top + bb * w * 0.6 - a * w * 0.6, top + a * w * 0.6 + bb * w * 0.6, bark);
+    }
+    // the crown: several overlapping, flattened lobes making a broad umbrella
+    let greens = [srgb(0.16, 0.24, 0.09), srgb(0.2, 0.27, 0.1), srgb(0.14, 0.21, 0.08), srgb(0.22, 0.28, 0.12)];
+    let rad = ht * (0.3 + 0.08 * rnd(3));
+    for d in 0..5 {
+        let a = d as f32 * 1.26 + rnd(60 + d) * 0.8;
+        let off = if d == 0 { Vec3::ZERO } else { Vec3::new(a.cos(), 0.0, a.sin()) * rad * (0.45 + 0.25 * rnd(10 + d)) + Vec3::Y * (rnd(20 + d) - 0.3) * rad * 0.25 };
+        let cc = top + off + Vec3::Y * 0.8;
+        let rr = rad * if d == 0 { 0.75 } else { 0.42 + 0.2 * rnd(40 + d) };
+        let col = greens[((k + d) % 4) as usize];
+        let seg = 8;
+        let ring: Vec<Vec3> = (0..seg)
+            .map(|i| {
+                let a = i as f32 / seg as f32 * std::f32::consts::TAU + rnd(50 + d);
+                cc + Vec3::new(a.cos() * rr, 0.0, a.sin() * rr) * (0.85 + 0.3 * rnd(70 + i as u32 + d * 9))
+            })
+            .collect();
+        let apex = cc + Vec3::Y * rr * 0.5;
+        let under = cc - Vec3::Y * rr * 0.28;
+        for i in 0..seg {
+            let (p0, p1) = (ring[i], ring[(i + 1) % seg]);
+            b.tri(p1, p0, apex, col);
+            b.tri(p0, p1, under, col * 0.85);
+        }
+    }
+}
+
+/// Gravel heaps by the river mouth.
+fn gravel_heaps(b: &mut Builder, h: &Hills, origin: Vec3) {
+    let Some(ex) = h.houses.iter().find(|o| o.kind == crate::hills::KIND_EXCAVATOR) else { return };
+    let r = Quat::from_rotation_y(ex.yaw);
+    for (k, (dx, dz, rad, ht)) in [(9.0f32, 4.0f32, 7.0f32, 3.2f32), (16.0, -6.0, 9.0, 4.0), (4.0, -12.0, 5.5, 2.4)].into_iter().enumerate() {
+        let c = ex.pos + r * Vec3::new(dx, 0.0, dz);
+        let g = h.height(c.x, c.z);
+        let top = Vec3::new(c.x, g + ht, c.z) - origin;
+        let seg = 10;
+        let col = srgb(0.48, 0.47, 0.44) * (0.95 + 0.05 * k as f32);
+        for i in 0..seg {
+            let a0 = i as f32 / seg as f32 * std::f32::consts::TAU;
+            let a1 = (i + 1) as f32 / seg as f32 * std::f32::consts::TAU;
+            let p0 = Vec3::new(c.x + a0.cos() * rad, 0.0, c.z + a0.sin() * rad);
+            let p1 = Vec3::new(c.x + a1.cos() * rad, 0.0, c.z + a1.sin() * rad);
+            let p0 = p0.with_y(h.height(p0.x, p0.z) - 0.2) - origin;
+            let p1 = p1.with_y(h.height(p1.x, p1.z) - 0.2) - origin;
+            b.tri(p1, p0, top, col);
+        }
+    }
 }

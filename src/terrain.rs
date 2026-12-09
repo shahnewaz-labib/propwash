@@ -106,11 +106,14 @@ pub struct AtmosphereDef {
     pub visibility: f32,
     /// Sky (ambient) light multiplier: >1 stands in for light bounced off the ground and haze.
     pub sky_light: f32,
+    /// Let the camera adjust its exposure like a real one (0 = fixed at `exposure`; otherwise
+    /// how many stops either way it may go).
+    pub auto_exposure: f32,
 }
 
 impl Default for AtmosphereDef {
     fn default() -> Self {
-        Self { exposure: 13.5, shadow_distance: 350.0, first_cascade: 4.0, haze: 1.0, visibility: 30_000.0, sky_light: 1.0 }
+        Self { exposure: 13.5, shadow_distance: 350.0, first_cascade: 4.0, haze: 1.0, visibility: 30_000.0, sky_light: 1.0, auto_exposure: 0.0 }
     }
 }
 
@@ -190,7 +193,8 @@ impl Terrain {
     pub fn new(mut def: TerrainDef) -> Self {
         let hills = (def.style == "hills").then(|| Arc::new(crate::hills::Hills::new(def.hills.clone())));
         if hills.is_some() {
-            def.sea_level = 0.0;
+            // (a plateau's water is its lake)
+            def.sea_level = if def.hills.landform == "plateau" { def.hills.plateau_height as f32 } else { 0.0 };
         }
         Self { def, hills }
     }
@@ -690,6 +694,27 @@ fn spawn_outdoor(
     let Some(t) = outdoor.terrain.clone() else { return };
     if let Some(h) = t.hills.clone() {
         crate::hills_render::spawn_hills(&mut commands, h.clone(), &mut meshes, &mut mats, &mut land_mats, &mut water_mats, &mut images);
+        if h.def.landform == "plateau" {
+            // the lake: a sheet at its level, depth from the terrain over its extent
+            let [lx, lz, la, lb] = h.def.lake;
+            let centre = Vec2::new(lx as f32, lz as f32);
+            let reach = Vec2::new(lb as f32 * 1.5 + 800.0, la as f32 * 1.5 + 800.0);
+            let depth = images.add(depth_map_rect(&t, centre, reach, 1024, 2048));
+            let water = water_mats.add(WaterMaterial {
+                base: StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.06, reflectance: 0.35, ..default() },
+                extension: WaterExt {
+                    params: WaterParams {
+                        a: Vec4::new(t.sea_level(), reach.x, DEPTH_MAX, t.def.sea_state),
+                        b: Vec4::new(centre.x, centre.y, reach.y, 0.0),
+                        c: Vec3::from(t.def.seabed).extend(0.0),
+                    },
+                    depth,
+                },
+            });
+            let sheet = meshes.add(Plane3d::default().mesh().size(reach.x * 2.0, reach.y * 2.0).subdivisions(200));
+            commands.spawn((TerrainEntity, Water, crate::world::MapEntity, Mesh3d(sheet), MeshMaterial3d(water), Transform::from_xyz(centre.x, t.sea_level(), centre.y), NotShadowCaster));
+            return;
+        }
         // the sea: depth over the coastal strip for the shallows and the surf
         let cz = h.def.center[1] as f32;
         let half_z = h.def.size as f32 * 0.5;
@@ -788,6 +813,8 @@ pub fn sun_bundle(dir: Vec3, illuminance: f32, color: Color, first_cascade: f32,
 fn apply_sky_to_cameras(
     mut commands: Commands,
     outdoor: Res<Outdoor>,
+    mut curves: ResMut<Assets<bevy::post_process::auto_exposure::AutoExposureCompensationCurve>>,
+    mut curve: Local<Option<Handle<bevy::post_process::auto_exposure::AutoExposureCompensationCurve>>>,
     mut cams: Query<(Entity, Has<bevy::pbr::AtmosphereSettings>, &mut Projection), With<Camera3d>>,
 ) {
     let want = outdoor.atmosphere.as_ref();
@@ -800,6 +827,25 @@ fn apply_sky_to_cameras(
                     bevy::camera::Exposure { ev100: a.exposure },
                     bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
                 ));
+                if a.auto_exposure > 0.0 {
+                    // meter towards a mid grey (the scene's average log luminance at -2.3, about
+                    // what the fixed exposures are tuned for), correcting at most this many stops
+                    use bevy::post_process::auto_exposure::{AutoExposure, AutoExposureCompensationCurve};
+                    let h = curve
+                        .get_or_insert_with(|| {
+                            let flat = bevy::curve::cubic_splines::LinearSpline::new([Vec2::new(-12.0, -2.3), Vec2::new(8.0, -2.3)]);
+                            curves.add(AutoExposureCompensationCurve::from_curve(flat).unwrap_or_default())
+                        })
+                        .clone();
+                    commands.entity(e).insert(AutoExposure {
+                        range: (-2.3 - a.auto_exposure)..=(-2.3 + a.auto_exposure),
+                        filter: 0.15..=0.92,
+                        speed_brighten: 1.2,
+                        speed_darken: 1.6,
+                        compensation_curve: h,
+                        ..default()
+                    });
+                }
                 if a.haze > 1.0 {
                     // humid sea air: distant ridges fade into a pale blue haze
                     commands.entity(e).insert(DistanceFog {
@@ -820,7 +866,7 @@ fn apply_sky_to_cameras(
             if has {
                 commands
                     .entity(e)
-                    .remove::<(bevy::pbr::AtmosphereSettings, AtmosphereEnvironmentMapLight, bevy::camera::Hdr, DistanceFog)>()
+                    .remove::<(bevy::pbr::AtmosphereSettings, AtmosphereEnvironmentMapLight, bevy::camera::Hdr, DistanceFog, bevy::post_process::auto_exposure::AutoExposure)>()
                     .insert((bevy::camera::Exposure::default(), bevy::core_pipeline::tonemapping::Tonemapping::default()));
             }
             if let Projection::Perspective(p) = proj.as_mut() {

@@ -1,0 +1,80 @@
+# Javakheti sunset: a high volcanic plateau in the Lesser Caucasus, 2000 m up. Golden steppe
+# grass, dark pine woods on the north slopes, a long lake with villages on its shores, worn
+# volcanoes all round. Late evening under a broken deck of stratocumulus: climb through a gap,
+# surf the golden cloud tops as the sun goes down over the lake, follow the deck's edge where it
+# ends in a pink wall. (After "Sunset FPV Surfing - Flying 71KM Above the Clouds" by FPV drones
+# adventures.) Physically based sky, real-time sun and shadows, volumetric clouds.
+
+name = "Javakheti Sunset"
+spawn = [0.0, 0.0]
+pilot = [2.0, 1.7, 3.0]
+
+[terrain]
+style = "hills"
+sea_state = 0.45
+seabed = [0.16, 0.15, 0.12]
+
+[terrain.hills]
+seed = 11
+landform = "plateau"
+plateau_height = 2000
+center = [1500, 0]
+lake = [0, 0, 5200, 1900]
+cones = 6
+droplets = 350000
+conifers = 85
+dry = 75
+hill_roads = 12
+houses = 1600
+snow_line = 4200
+
+[atmosphere]
+exposure = 13.6
+auto_exposure = 2.0
+shadow_distance = 1100.0
+first_cascade = 25.0
+haze = 1.4
+visibility = 60000.0
+sky_light = 2.2
+
+[sun]
+elevation = 11.0
+azimuth = 281.0             # west: a summer evening, the sun going down over the lake
+descend = 0.18              # degrees a minute: sunset in an hour, then twilight
+illuminance = 120000.0
+color = [1.0, 0.97, 0.92]
+
+[clouds]
+wind = [2.0, -1.0]
+visibility = 90000.0
+ambient = 1.1
+ambient_color = [0.6, 0.62, 0.85]
+
+# the deck: stratocumulus 1 km above the plateau, broken over the lake, solid to the north,
+# ending in a front
+[[clouds.layer]]
+kind = "stratocumulus"
+base = 2950.0
+top = 3400.0
+coverage = 0.72
+variation = 0.35
+patch_size = 11000.0
+density = 0.6
+front_point = [3000.0, -2500.0]
+front_dir = 10.0
+front_width = 3000.0
+seed = 3
+
+# altostratus above, thinning out to the west where the sun gets under it
+[[clouds.layer]]
+kind = "altostratus"
+base = 4500.0
+top = 4900.0
+coverage = 0.5
+variation = 0.35
+patch_size = 15000.0
+density = 0.25
+front_point = [-4000.0, 0.0]
+front_dir = 80.0
+front_width = 6000.0
+seed = 8

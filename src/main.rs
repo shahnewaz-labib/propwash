@@ -82,6 +82,7 @@ fn main() {
         .add_plugins((radio::RadioPlugin, input::InputPlugin, world::WorldPlugin, quad::QuadPlugin, hud::HudPlugin, osd::OsdPlugin, video::VideoPlugin, sound::SoundPlugin))
         .insert_state(start)
         .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin, clouds::CloudsPlugin, menu::MenuPlugin))
+        .add_plugins(bevy::post_process::auto_exposure::AutoExposurePlugin)
         .add_plugins(fps_logging);
     if let Some(t) = tour {
         app.insert_resource(t).add_plugins(tour::TourPlugin);

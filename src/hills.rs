@@ -56,6 +56,19 @@ pub struct HillsDef {
     /// How steeply the sea bed drops off the beach (cm per m near the shore): pebble beaches
     /// shelve steeply.
     pub shore_slope: i32,
+    /// "" = a coast (sea to the west, plain, hills, mountains); "plateau" = a high volcanic
+    /// plateau with a lake and cones, no sea.
+    pub landform: String,
+    /// Plateau: the lake's surface height (the land rolls a little above it).
+    pub plateau_height: i32,
+    /// Plateau: the lake: centre x, z, half length (north-south) and half width (m).
+    pub lake: [i32; 4],
+    /// Plateau: how many volcanic cones rise from it.
+    pub cones: u32,
+    /// Share of conifers among the trees (%).
+    pub conifers: i32,
+    /// How dry and golden the grass is (%).
+    pub dry: i32,
 }
 
 impl Default for HillsDef {
@@ -79,6 +92,12 @@ impl Default for HillsDef {
             resort: false,
             snow_line: 2500,
             shore_slope: 7,
+            landform: String::new(),
+            plateau_height: 2000,
+            lake: [0, 0, 0, 0],
+            cones: 0,
+            conifers: 10,
+            dry: 0,
         }
     }
 }
@@ -244,6 +263,18 @@ impl std::fmt::Debug for Hills {
 
 /// River centrelines, source to mouth, as control points (before meanders).
 fn river_controls(d: &HillsDef) -> Vec<Vec<Vec2>> {
+    if plateau(d) {
+        // a stream winding down from the east into the lake
+        let [cx, cz, _, b] = d.lake;
+        let (cx, cz, b) = (cx as f32, cz as f32, b as f32);
+        return vec![vec![
+            Vec2::new(cx + b + 8500.0, cz + 3200.0),
+            Vec2::new(cx + b + 6000.0, cz + 1200.0),
+            Vec2::new(cx + b + 3500.0, cz + 2000.0),
+            Vec2::new(cx + b + 1400.0, cz + 600.0),
+            Vec2::new(cx + b * 0.75, cz + 300.0),
+        ]];
+    }
     let c = d.coast_x as f32;
     vec![
         // the main river: out of the mountains in the east, across the plain to the sea
@@ -316,6 +347,40 @@ fn meander(ctrl: &[Vec2], step: f32, seed: u32) -> Vec<Vec2> {
     res
 }
 
+fn plateau(d: &HillsDef) -> bool {
+    d.landform == "plateau"
+}
+
+/// Plateau lake: roughly how far outside the shore p is (m; negative = in the water).
+pub fn lake_sd(d: &HillsDef, p: Vec2) -> f32 {
+    let [cx, cz, a, b] = d.lake;
+    if a <= 0 || b <= 0 {
+        return 1e6;
+    }
+    let (a, b) = (a as f32, b as f32);
+    let rel = p - Vec2::new(cx as f32, cz as f32);
+    let q = Vec2::new(rel.x / b, rel.y / a);
+    let r = q.length();
+    // bays and headlands, and a waist where the lake narrows
+    let ang = q.y.atan2(q.x);
+    let shore = 1.0 + 0.13 * fbm(Vec2::new(ang.cos(), ang.sin()) * 2.2 + 11.0, 3, d.seed + 400) - 0.12 * (-(q.y * 1.6).powi(2)).exp() * (q.x.abs() < 0.8) as i32 as f32;
+    (r - shore) * b.min(a) * (0.85 + 0.15 * r.min(2.0))
+}
+
+/// Volcanic cones on a plateau: centre, height, radius.
+fn cones(d: &HillsDef) -> Vec<(Vec2, f32, f32)> {
+    let c = Vec2::new(d.lake[0] as f32, d.lake[1] as f32);
+    (0..d.cones)
+        .map(|k| {
+            let h = crate::terrain::hash(k as i32, 7, d.seed + 410);
+            let ang = (h & 0xffff) as f32 / 65535.0 * std::f32::consts::TAU;
+            let dist = 6500.0 + ((h >> 16) & 0xff) as f32 / 255.0 * 9000.0;
+            let height = 450.0 + ((h >> 24) & 0xff) as f32 / 255.0 * 900.0;
+            (c + Vec2::new(ang.cos(), ang.sin()) * dist, height, 2200.0 + height * 1.6)
+        })
+        .collect()
+}
+
 /// The coastline x at z.
 fn coast(d: &HillsDef, z: f32) -> f32 {
     let w = d.coast_wiggle as f32 / 100.0;
@@ -329,6 +394,9 @@ fn plain_width(d: &HillsDef, z: f32) -> f32 {
 /// The landform before erosion, with rivers' valleys carved in (`valleys` = nearest valley
 /// distance, floor height, floor half width, side width).
 fn landform(d: &HillsDef, p: Vec2, valley: Option<(f32, f32, f32, f32)>) -> f32 {
+    if plateau(d) {
+        return landform_plateau(d, p, valley);
+    }
     let s = d.seed;
     let dist = p.x - coast(d, p.y);
     let pw = plain_width(d, p.y);
@@ -355,6 +423,39 @@ fn landform(d: &HillsDef, p: Vec2, valley: Option<(f32, f32, f32, f32)>) -> f32 
         let front = smoothstep(-400.0, 500.0, t + 300.0 * fbm(p / 1500.0, 3, s + 15));
         let hh = (hills + mountains) * shape * front;
         h = h.max(h + hh);
+    }
+    if let Some((vd, floor, half, side)) = valley {
+        if h > floor {
+            let k = smoothstep(half, half + side, vd);
+            h = floor + (h - floor) * k;
+        }
+    }
+    h
+}
+
+/// A high volcanic plateau: smooth rolling grassland, old rounded volcanoes, a lake.
+fn landform_plateau(d: &HillsDef, p: Vec2, valley: Option<(f32, f32, f32, f32)>) -> f32 {
+    let s = d.seed;
+    let lake = d.plateau_height as f32;
+    let w = Vec2::new(fbm(p / 3500.0, 3, s + 10), fbm(p / 3500.0 + 5.2, 3, s + 11)) * 800.0;
+    let q = (p + w) / 2800.0;
+    let rolling = 150.0 * (fbm(q, 5, s + 12) * 0.5 + 0.5) + 70.0 * ridged(q * 1.4 + 3.1, 4, s + 13) + 25.0 * fbm(p / 400.0, 3, s + 14);
+    let mut h = lake + 30.0 + rolling;
+    for (c, ht, r) in cones(d) {
+        let t = p.distance(c) / r;
+        if t < 1.0 {
+            // a worn cone with a flattish top
+            let cone = ht * (1.0 - t).powf(1.7) * (1.0 - 0.15 * (1.0 - smoothstep(0.0, 0.12, t)));
+            h += cone * (0.85 + 0.15 * fbm(p / 700.0, 3, s + 15));
+        }
+    }
+    // gentle shores down to the lake, and its basin
+    let sd = lake_sd(d, p);
+    if sd < 0.0 {
+        h = lake - (sd.abs() * 0.05).min(35.0) - 0.3;
+    } else {
+        let k = smoothstep(0.0, 700.0, sd);
+        h = lake + 0.6 + sd.min(40.0) * 0.04 + (h - lake - 0.6) * k * k;
     }
     if let Some((vd, floor, half, side)) = valley {
         if h > floor {
@@ -735,7 +836,7 @@ impl Hills {
             for s in 0..m {
                 let f = s as f32 * 10.0 / total;
                 let ground = hills.grid_height(river.pts[s]);
-                lvl = lvl.min(ground - 0.6).max(0.15);
+                lvl = lvl.min(ground - 0.6).max(if plateau(&def) { def.plateau_height as f32 + 0.15 } else { 0.15 });
                 river.level[s] = lvl;
                 river.width[s] = 6.0 + 26.0 * f.powf(1.3);
                 river.gravel[s] = river.width[s] * 1.3 + 8.0 + 40.0 * f * (0.6 + 0.4 * perlin(Vec2::new(s as f32 / 60.0, 0.5), def.seed + 77).abs() * 2.0);
@@ -799,7 +900,8 @@ impl Hills {
         let tm = std::time::Instant::now();
         let def = self.def.clone();
         let n = self.n;
-        let blocked: Vec<bool> = self.heights.iter().map(|&h| h < 0.8).collect();
+        let floor = if plateau(&def) { def.plateau_height as f32 + 0.8 } else { 0.8 };
+        let blocked: Vec<bool> = self.heights.iter().map(|&h| h < floor).collect();
         let river: Vec<bool> = (0..n * n)
             .map(|k| {
                 let p = self.cell_pos(k % n, k / n);
@@ -813,6 +915,10 @@ impl Hills {
 
         // Motorway: a long, nearly straight alignment through the foothills; its smoothed profile
         // puts it on viaducts over the valleys and through cuttings and tunnels in the spurs.
+        if plateau(&def) {
+            self.plateau_roads(&blocked, &river, all);
+            return;
+        }
         let mx = |z: f32| coast(&def, z) + plain_width(&def, z) + 330.0;
         let line: Vec<Vec2> = (0..=((zmax - zmin) / 12.0) as usize).map(|i| zmin + i as f32 * 12.0).map(|z| Vec2::new(mx(z), z)).collect();
         self.add_road(smooth_path(&line, 900.0, 12.0), 21.0, RoadKind::Motorway, 45);
@@ -892,6 +998,72 @@ impl Hills {
         }
     }
 
+    /// Plateau roads: a road round the lake a little back from the shore, one up the stream
+    /// valley, tracks from the hilltop villages down to them.
+    fn plateau_roads(&mut self, blocked: &[bool], river: &[bool], all: (Vec2, Vec2)) {
+        let def = self.def.clone();
+        let [cx, cz, a, b] = def.lake;
+        let c = Vec2::new(cx as f32, cz as f32);
+        // ring road: march out from the lake centre along each bearing to where the shore is
+        // ~150 m behind
+        let mut ring = Vec::new();
+        let n = 260;
+        for i in 0..=n {
+            let ang = i as f32 / n as f32 * std::f32::consts::TAU;
+            let dir = Vec2::new(ang.cos() * b as f32, ang.sin() * a as f32).normalize();
+            let mut t = 200.0;
+            while t < 20_000.0 && lake_sd(&def, c + dir * t) < 150.0 {
+                t += 20.0;
+            }
+            ring.push(c + dir * t);
+        }
+        self.add_road(smooth_path(&ring, 250.0, 10.0), 6.0, RoadKind::Road, 8);
+        let rcost = RouteCost { grade: 0.07, altitude: 0.0, corridor: None, blocked, river };
+        let rv = &self.rivers[0];
+        let m = rv.pts.len();
+        let at = |s: usize| {
+            let d = (rv.pts[(s + 1).min(m - 1)] - rv.pts[s.saturating_sub(1)]).normalize_or_zero();
+            rv.pts[s] + Vec2::new(-d.y, d.x) * (rv.gravel[s] + 50.0)
+        };
+        let (start, end) = (at(m * 4 / 5), at(m / 8));
+        if let Some(path) = self.route(start, &|_| false, Some(end), &rcost, all) {
+            self.add_road(smooth_path(&path, 90.0, 8.0), 5.5, RoadKind::Road, 6);
+        }
+        let mut rng = def.seed.wrapping_mul(2_654_435_761) | 1;
+        let mut rand = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng as f32 / u32::MAX as f32
+        };
+        let mut targets: Vec<Vec2> = Vec::new();
+        let mut tries = 0;
+        while targets.len() < def.hill_roads as usize && tries < 20000 {
+            tries += 1;
+            let p = c + Vec2::new(rand() - 0.5, rand() - 0.5) * def.size as f32 * 0.8;
+            let sd = lake_sd(&def, p);
+            if !(600.0..7000.0).contains(&sd) || self.grid_gradient(p).length() > 0.2 {
+                continue;
+            }
+            if targets.iter().any(|t| t.distance(p) < 1500.0) || self.road_distance(p) < 600.0 {
+                continue;
+            }
+            targets.push(p);
+        }
+        let lcost = RouteCost { grade: 0.08, altitude: 0.0, corridor: None, blocked, river };
+        for t in targets {
+            let mask = self.road_mask();
+            let bounds = (t - Vec2::splat(6000.0), t + Vec2::splat(6000.0));
+            if let Some(path) = self.route(t, &|k| mask[k], None, &lcost, bounds) {
+                if path.len() > 4 {
+                    let mut pts = smooth_path(&path, 80.0, 8.0);
+                    pts.reverse();
+                    self.add_road(pts, 4.5, RoadKind::Road, 5);
+                }
+            }
+        }
+    }
+
     /// Grid cells that are on a road (for routing new roads into the network).
     fn road_mask(&self) -> Vec<bool> {
         let n = self.n;
@@ -929,6 +1101,37 @@ impl Hills {
 
     fn find_spawn(&mut self) {
         if self.def.launch == "viaduct" && self.find_viaduct_spawn() {
+            return;
+        }
+        if plateau(&self.def) {
+            // a grassy hill east of the lake, the water (and the evening sun) to the west
+            let def = self.def.clone();
+            let c = Vec2::new(def.lake[0] as f32 + def.lake[3] as f32 + 1600.0, def.lake[1] as f32);
+            let mut best = (f32::MIN, c);
+            for j in -50..=50 {
+                for i in -40..=40 {
+                    let p = c + Vec2::new(i as f32, j as f32 * 1.6) * 40.0;
+                    let sd = lake_sd(&def, p);
+                    if !(500.0..2800.0).contains(&sd) || self.river_at(p).is_some_and(|r| r.dist < r.gravel * 0.5 + 250.0) {
+                        continue;
+                    }
+                    let h = self.grid_height(p);
+                    let around = (0..8).map(|k| {
+                        let a = k as f32 * std::f32::consts::TAU / 8.0;
+                        self.grid_height(p + Vec2::new(a.cos(), a.sin()) * 150.0)
+                    });
+                    let prominence = h - around.fold(f32::MIN, f32::max);
+                    let g = self.grid_gradient(p).length();
+                    let score = prominence * 2.5 + (h - def.plateau_height as f32) * 0.15 - g * 300.0 - (self.road_distance(p) - 120.0).abs() * 0.05 - (sd - 1300.0).abs() * 0.008;
+                    if score > best.0 && self.road_distance(p) > 40.0 {
+                        best = (score, p);
+                    }
+                }
+            }
+            let p = best.1;
+            self.spawn = Vec3::new(p.x, self.grid_height(p), p.y);
+            self.spawn_yaw = 90.0; // west, over the lake
+            self.clearing = (p, Vec2::new(-1.0, 0.0), 120.0, 70.0, 70.0);
             return;
         }
         if self.def.launch == "beach" {
@@ -1033,6 +1236,9 @@ impl Hills {
     /// with its street grid behind the sea front.
     fn town_frame(&self) -> (Vec2, Vec2) {
         let def = &self.def;
+        if plateau(def) {
+            return (Vec2::splat(1e7), Vec2::ZERO);
+        }
         let mouth = *self.rivers[0].pts.last().unwrap();
         if def.resort {
             let (z0, z1) = self.resort_range();
@@ -1198,9 +1404,9 @@ impl Hills {
             });
         }
         let mut streets = Vec::new();
-        let blocks_z = (along * 2.0 / 110.0) as i32;
+        let blocks_z = if plateau(&def) { -1 } else { (along * 2.0 / 110.0) as i32 };
         let skew = if def.resort { 0.07 } else { 0.0 };
-        for k in 0..=4 {
+        for k in 0..=(if plateau(&def) { -1 } else { 4 }) {
             let x = tc.x - across + k as f32 * across * 0.5 + if def.resort && k > 0 { (rand() - 0.5) * 40.0 } else { 0.0 };
             streets.push(vec![Vec2::new(x, tc.y - along), Vec2::new(x, tc.y + along)]);
         }
@@ -1218,7 +1424,7 @@ impl Hills {
             self.add_road(pts, 7.0, RoadKind::Street, 2);
         }
         let mut gx = tc.x - across;
-        while gx < tc.x + across {
+        while gx < tc.x + across && !plateau(&def) {
             let mut gz = tc.y - along;
             while gz < tc.y + along {
                 let p = Vec2::new(gx + 10.0 + rand() * 8.0, gz + 10.0 + rand() * 8.0);
@@ -1258,8 +1464,9 @@ impl Hills {
                 let side = Vec2::new(-d.y, d.x) * if rand() < 0.5 { 1.0 } else { -1.0 };
                 let p = b + side * (road.width * 0.5 + 9.0 + rand() * 16.0) + d * (rand() - 0.5) * 10.0;
                 let h = self.grid_height(p);
-                let density = vill(p) * (1.0 - smoothstep(500.0, 900.0, h));
-                if rand() > density * 0.9 || h < 2.0 || p.distance(spawn) < 120.0 || self.clearing_at(p) > 0.0 {
+                let rel = if plateau(&def) { h - def.plateau_height as f32 } else { h };
+                let density = vill(p) * (1.0 - smoothstep(500.0, 900.0, rel)) * if plateau(&def) { 1.0 - smoothstep(1500.0, 3000.0, lake_sd(&def, p)) } else { 1.0 };
+                if rand() > density * 0.9 || rel < 2.0 || p.distance(spawn) < 120.0 || self.clearing_at(p) > 0.0 {
                     continue;
                 }
                 if self.grid_gradient(p).length() > 0.55 || self.road_distance(p) < road.width * 0.5 + 6.0 || self.river_at(p).is_some_and(|r| r.dist < r.gravel * 0.5 + 25.0) {
@@ -1305,10 +1512,15 @@ impl Hills {
             tries += 1;
             let p = self.origin + Vec2::new(rand(), rand()) * def.size as f32;
             let h = self.grid_height(p);
-            let dist = p.x - coast(&def, p.y);
-            let density = vill(p) * (1.0 - smoothstep(450.0, 800.0, h)) * smoothstep(150.0, 400.0, dist) * (1.0 - smoothstep(9000.0, 11000.0, dist));
+            let density = if plateau(&def) {
+                let sd = lake_sd(&def, p);
+                vill(p) * smoothstep(60.0, 200.0, sd) * (1.0 - smoothstep(3000.0, 6000.0, sd)) * (1.0 - smoothstep(def.plateau_height as f32 + 250.0, def.plateau_height as f32 + 450.0, h))
+            } else {
+                let dist = p.x - coast(&def, p.y);
+                vill(p) * (1.0 - smoothstep(450.0, 800.0, h)) * smoothstep(150.0, 400.0, dist) * (1.0 - smoothstep(9000.0, 11000.0, dist))
+            };
             let near_road = 1.0 - smoothstep(60.0, 450.0, self.road_distance(p));
-            if rand() > density * density * (0.15 + 0.85 * near_road) || h < 2.0 || p.distance(spawn) < 150.0 || self.clearing_at(p) > 0.0 {
+            if rand() > density * density * (0.15 + 0.85 * near_road) || h < 2.0 + if plateau(&def) { def.plateau_height as f32 } else { 0.0 } || p.distance(spawn) < 150.0 || self.clearing_at(p) > 0.0 {
                 continue;
             }
             if self.grid_gradient(p).length() > 0.45 || self.road_distance(p) < 10.0 || self.river_at(p).is_some_and(|r| r.dist < r.gravel * 0.5 + 25.0) || !fits(&taken, p, 18.0) {
@@ -1395,6 +1607,9 @@ impl Hills {
 
     fn cover_at(&self, def: &HillsDef, p: Vec2, village: f32, spawn: Vec2) -> ([f32; 4], [f32; 4]) {
         let _ = spawn;
+        if plateau(def) {
+            return self.cover_plateau(def, p, village);
+        }
         let s = def.seed;
         let h = self.grid_height(p);
         let slope = self.grid_gradient(p).length();
@@ -1451,6 +1666,32 @@ impl Hills {
             [forest, fields * keep * (1.0 - gardens * 0.5), town, tea * keep],
             [gravel, beach * (h > -1.0) as i32 as f32, rock.min(1.0), gardens * (1.0 - town)],
         )
+    }
+
+    /// Plateau cover: steppe grass everywhere, pine woods in patches on the slopes (mostly the
+    /// shady north faces), fields and gardens around the villages, a gravel lake shore, rock
+    /// on the steep volcano tops.
+    fn cover_plateau(&self, def: &HillsDef, p: Vec2, village: f32) -> ([f32; 4], [f32; 4]) {
+        let s = def.seed;
+        let h = self.grid_height(p);
+        let g = self.grid_gradient(p);
+        let slope = g.length();
+        let sd = lake_sd(def, p);
+        let n1 = fbm(p / 900.0, 4, s + 100) * 0.5 + 0.5;
+        let n2 = fbm(p / 220.0, 3, s + 101) * 0.5 + 0.5;
+        let north = smoothstep(-0.02, 0.12, g.y); // ground rising to the south: a north face
+        let woods = smoothstep(0.58, 0.7, n1 + 0.25 * north + 0.1 * smoothstep(0.08, 0.25, slope) - 0.1 * (1.0 - smoothstep(200.0, 600.0, sd)));
+        let river = self.river_at(p);
+        let gravel = river.as_ref().map_or(0.0, |r| 1.0 - smoothstep(r.gravel * 0.5 - 6.0, r.gravel * 0.5 + 6.0, r.dist));
+        let shore = 1.0 - smoothstep(4.0, 14.0, sd.abs());
+        let rock = smoothstep(0.9, 1.3, slope + 0.2 * (n2 - 0.5)) + smoothstep(def.plateau_height as f32 + 1100.0, def.plateau_height as f32 + 1300.0, h + 150.0 * n1);
+        let open = self.clearing_at(p);
+        let flat = 1.0 - smoothstep(0.06, 0.16, slope);
+        let fields = flat * smoothstep(0.2, 0.55, village) * (1.0 - woods) * smoothstep(30.0, 80.0, sd);
+        let gardens = smoothstep(0.3, 0.7, village) * smoothstep(20.0, 60.0, sd);
+        let keep = (1.0 - gravel) * (1.0 - shore) * (1.0 - open) * smoothstep(0.0, 20.0, sd);
+        let forest = (woods * keep * (1.0 - smoothstep(0.2, 0.5, village))).min(1.0 - rock.min(1.0));
+        ([forest, fields * keep * (1.0 - gardens * 0.5), 0.0, 0.0], [gravel.max(shore * 0.8), 0.0, rock.min(1.0), gardens * keep])
     }
 
     // -----------------------------------------------------------------------
@@ -1752,6 +1993,12 @@ fn valley_at(def: &HillsDef, rivers: &[River], grid: &SegGrid, p: Vec2) -> Optio
     let f = ((s as f32 + t) / (rv.pts.len() - 1) as f32).clamp(0.0, 1.0);
     let main = r == 0;
     let src = rv.pts[0];
+    if plateau(def) {
+        let lake = def.plateau_height as f32;
+        let src_h = landform(def, src, None);
+        let floor = lake + 1.0 + (src_h - lake) * 0.55 * (1.0 - f).powf(1.5);
+        return Some((d, floor, 25.0 + 120.0 * f, 280.0 + 320.0 * f));
+    }
     let src_h = landform(def, src, None) * if main { 0.45 } else { 0.5 };
     let floor = src_h * (1.0 - f).powf(1.8) + 1.5 * f;
     let half = if main { 50.0 + 330.0 * f.powf(0.7) } else { 30.0 + 160.0 * f.powf(0.7) };

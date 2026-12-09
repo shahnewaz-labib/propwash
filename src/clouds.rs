@@ -568,6 +568,9 @@ fn update_clouds(
             t.scale = Vec3::splat(SHADOW_HALF);
         }
     }
+    // the sunlight reaching the clouds has crossed the atmosphere (as Bevy's sky does for the
+    // ground): Rayleigh and haze extinction along the air mass for the sun's height
+    let sun_lux = sun_lux * sun_transmittance(sun_dir.y, camp.y.max(0.0));
     let u = &mut state.uniform;
     let tsec = time.elapsed_secs();
     let elev = sun_dir.y.clamp(-0.1, 1.0);
@@ -603,6 +606,17 @@ fn update_clouds(
     u.shadow = centre.extend(SHADOW_HALF);
     u.shadow_x = frame.0.extend(0.0);
     u.shadow_y = frame.1.extend(0.0);
+}
+
+/// Fraction of sunlight (rgb) that gets through the atmosphere to `alt` with the sun at
+/// sin(elevation) = `sin_e`: Kasten-Young air mass over Rayleigh (Bevy's Earth coefficients)
+/// and a little aerosol.
+pub fn sun_transmittance(sin_e: f32, alt: f32) -> Vec3 {
+    let e = sin_e.clamp(-0.05, 1.0).asin().to_degrees().max(-2.0);
+    let m = 1.0 / (e.to_radians().sin().max(0.0) + 0.50572 * (e + 6.07995).max(0.5).powf(-1.6364));
+    let rayleigh = Vec3::new(5.802e-6, 13.558e-6, 33.1e-6) * 8000.0 * (-alt / 8000.0).exp();
+    let mie = Vec3::splat(4.44e-6 * 1200.0 * 2.0) * (-alt / 1200.0).exp();
+    Vec3::new((-m * (rayleigh.x + mie.x)).exp(), (-m * (rayleigh.y + mie.y)).exp(), (-m * (rayleigh.z + mie.z)).exp())
 }
 
 // ---------------------------------------------------------------------------

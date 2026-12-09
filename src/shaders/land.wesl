@@ -16,6 +16,8 @@ struct LandParams {
     rect: vec4<f32>,
     // x = 3D tree range (m), y = tree cell (m), z = sea level, w = snow line (m)
     trees: vec4<f32>,
+    // x = conifer threshold (of 256), y = grass dryness
+    misc: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> land: LandParams;
@@ -95,7 +97,7 @@ fn canopy(p: vec2<f32>) -> Canopy {
             }
             let v = hash_u(ij.x, ij.y, seed + 501u);
             var r = 3.2 + 2.2 * byte(k, 24u);
-            if ((v & 0xffu) < 26u) {
+            if ((v & 0xffu) < u32(land.misc.x)) {
                 r = r * 0.6;
             }
             let f = length(p - c) / r;
@@ -191,8 +193,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     cb = mix(vec4<f32>(0.0, 0.0, smoothstep(0.65, 0.9, slope) + smoothstep(2300.0, 2600.0, P.y), 0.0), cb, inside);
 
     // meadow grass: autumn greens to straw
-    let straw = smoothstep(0.35, 0.75, n_mid.b * 0.7 + n_macro.g * 0.5);
+    let straw = smoothstep(0.35, 0.75, n_mid.b * 0.7 + n_macro.g * 0.5 + land.misc.y * 0.6);
     var col = mix(vec3<f32>(0.08, 0.115, 0.04), vec3<f32>(0.17, 0.16, 0.075), straw);
+    // dry steppe: golden grass, darker greener hollows
+    col = mix(col, mix(vec3<f32>(0.2, 0.17, 0.08), vec3<f32>(0.3, 0.23, 0.1), n_fine.g), land.misc.y * smoothstep(0.2, 0.6, straw));
     col = col * (0.85 + 0.3 * n_fine.r) * (0.92 + 0.16 * n_grain.g * (1.0 - smoothstep(0.1, 0.6, fw)));
     var rough = 0.92;
 

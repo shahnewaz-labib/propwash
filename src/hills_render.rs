@@ -35,8 +35,10 @@ pub const TREE_RANGE: f32 = 850.0;
 pub struct LandParams {
     /// xy = cover map origin (world xz), z = cover map size (m), w = seed
     pub rect: Vec4,
-    /// x = 3D tree range (m), y = tree cell (m), z = sea level, w = unused
+    /// x = 3D tree range (m), y = tree cell (m), z = sea level, w = snow line (m)
     pub trees: Vec4,
+    /// x = conifer threshold (of 256), y = grass dryness (0..1)
+    pub misc: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
@@ -352,7 +354,8 @@ pub fn spawn_hills(
         extension: LandExt {
             params: LandParams {
                 rect: Vec4::new(origin.x, origin.y, size, h.def.seed as f32),
-                trees: Vec4::new(TREE_RANGE, TREE_CELL, 0.0, h.def.snow_line as f32),
+                trees: Vec4::new(TREE_RANGE, TREE_CELL, if h.def.landform == "plateau" { h.def.plateau_height as f32 } else { 0.0 }, h.def.snow_line as f32),
+                misc: Vec4::new((h.def.conifers.clamp(0, 100) * 256 / 100) as f32, h.def.dry as f32 / 100.0, 0.0, 0.0),
             },
             cover_a: images.add(cover_image(h.cover.res, &h.cover.a)),
             cover_b: images.add(cover_image(h.cover.res, &h.cover.b)),
@@ -612,7 +615,7 @@ pub fn tree_in_cell(h: &Hills, i: i32, j: i32) -> Option<(Vec2, f32, u32, bool)>
         return None;
     }
     let v = hash(i, j, seed.wrapping_add(501));
-    let conifer = (v & 0xff) < 26;
+    let conifer = (v & 0xff) < (h.def.conifers.clamp(0, 100) as u32 * 256 / 100);
     let r = (3.2 + 2.2 * ((k >> 24) & 0xff) as f32 / 255.0) * if conifer { 0.6 } else { 1.0 };
     Some((p, r, v >> 8, conifer))
 }

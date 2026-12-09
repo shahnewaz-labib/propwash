@@ -116,6 +116,10 @@ pub struct SunDef {
     pub illuminance: f32,
     #[serde(default = "sunlight")]
     pub color: [f32; 3],
+    /// The sun moves: degrees per minute it sinks (negative: rises), sliding a little north
+    /// along the horizon as it goes (a summer evening). 0 = it stays put.
+    #[serde(default)]
+    pub descend: f32,
 }
 fn default_sun_lux() -> f32 {
     3000.0
@@ -126,8 +130,36 @@ fn sunlight() -> [f32; 3] {
 
 impl SunDef {
     pub fn dir(&self) -> Vec3 {
-        let (e, a) = (self.elevation.to_radians(), self.azimuth.to_radians());
-        Vec3::new(e.cos() * a.sin(), e.sin(), -e.cos() * a.cos()).normalize()
+        sun_dir(self.elevation, self.azimuth)
+    }
+}
+
+pub fn sun_dir(elevation: f32, azimuth: f32) -> Vec3 {
+    let (e, a) = (elevation.to_radians(), azimuth.to_radians());
+    Vec3::new(e.cos() * a.sin(), e.sin(), -e.cos() * a.cos()).normalize()
+}
+
+/// A sun that moves during the flight (from `[sun] descend`).
+#[derive(Resource, Clone, Copy)]
+pub struct SunMotion {
+    pub elevation: f32,
+    pub azimuth: f32,
+    pub rate: f32,
+    pub start: f32,
+}
+
+/// Move the sun along its evening (or morning) path.
+pub fn move_sun(time: Res<Time>, motion: Option<ResMut<SunMotion>>, mut sun: Query<&mut Transform, With<crate::terrain::Sun>>) {
+    let Some(mut m) = motion else { return };
+    if m.start.is_nan() {
+        m.start = time.elapsed_secs();
+    }
+    let minutes = (time.elapsed_secs() - m.start) / 60.0;
+    let e = m.elevation - m.rate * minutes;
+    let a = m.azimuth + 0.12 * m.rate * minutes;
+    let rot = Transform::default().looking_to(-sun_dir(e, a), Vec3::Y).rotation;
+    for mut t in &mut sun {
+        t.rotation = rot;
     }
 }
 
@@ -498,6 +530,7 @@ impl Plugin for WorldPlugin {
         app.init_resource::<Colliders>()
             .init_resource::<MapInfo>()
             .add_systems(OnEnter(crate::menu::AppState::Flying), build_world)
+            .add_systems(Update, move_sun)
             .add_systems(OnExit(crate::menu::AppState::Flying), unload_world);
     }
 }
@@ -708,7 +741,11 @@ pub fn spawn_map(
             commands.spawn((MapEntity, Mesh3d(fixture.clone()), MeshMaterial3d(glow.clone()), Transform::from_translation(v3(l.pos) + Vec3::Y * 0.1), NotShadowCaster));
         }
     }
+    commands.remove_resource::<SunMotion>();
     if let (Some(s), true) = (&map.sun, realtime) {
+        if s.descend != 0.0 {
+            commands.insert_resource(SunMotion { elevation: s.elevation, azimuth: s.azimuth, rate: s.descend, start: f32::NAN });
+        }
         let a = map.atmosphere.clone().unwrap_or_default();
         commands.spawn((MapEntity, crate::terrain::sun_bundle(s.dir(), s.illuminance, Color::srgb(s.color[0], s.color[1], s.color[2]), a.first_cascade, a.shadow_distance)));
     } else if let Some(s) = &map.sun {

@@ -625,6 +625,7 @@ fn depth_map_rect(t: &Terrain, centre: Vec2, reach: Vec2, w: u32, h: u32) -> Ima
 pub struct Outdoor {
     pub terrain: Option<Arc<Terrain>>,
     pub atmosphere: Option<AtmosphereDef>,
+    pub clouds: Option<crate::clouds::CloudsDef>,
     /// Bumped on every map (re)load so the terrain is rebuilt.
     pub generation: u32,
 }
@@ -752,8 +753,13 @@ fn swell(time: Res<Time>, outdoor: Res<Outdoor>, mut q: Query<&mut Transform, Wi
 }
 
 /// The sun for real-time lit maps: shadows in cascades tuned for a whoop's eye view.
+/// The map's sun (the directional light the clouds shadow).
+#[derive(Component)]
+pub struct Sun;
+
 pub fn sun_bundle(dir: Vec3, illuminance: f32, color: Color, first_cascade: f32, shadow_distance: f32) -> impl Bundle {
     (
+        Sun,
         DirectionalLight { illuminance, color, shadow_maps_enabled: true, shadow_depth_bias: 0.05, shadow_normal_bias: 2.0, ..default() },
         CascadeShadowConfigBuilder {
             num_cascades: 4,

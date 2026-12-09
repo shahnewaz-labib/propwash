@@ -41,6 +41,9 @@ pub struct HillsDef {
     /// Village roads to route up into the hills, and roughly how many houses to place.
     pub hill_roads: u32,
     pub houses: u32,
+    /// Where to launch: "" = a grassy hilltop with the sea in view, "viaduct" = the meadow by
+    /// the main river where the motorway crosses it on its viaduct.
+    pub launch: String,
 }
 
 impl Default for HillsDef {
@@ -58,6 +61,7 @@ impl Default for HillsDef {
             droplets: 700_000,
             hill_roads: 22,
             houses: 5000,
+            launch: String::new(),
         }
     }
 }
@@ -158,6 +162,9 @@ pub struct Hills {
     pub cover: Cover,
     pub spawn: Vec3,
     pub spawn_yaw: f32,
+    /// The launch clearing: centre, its long axis (unit), half length ahead / behind and half
+    /// width (m).
+    clearing: (Vec2, Vec2, f32, f32, f32),
     /// Where the town is (centre, half extents along / across the coast).
     pub town: (Vec2, Vec2),
     /// The river centrelines before levels (for carving valleys outside the eroded grid).
@@ -556,7 +563,10 @@ fn smooth_values(v: &[f32], half: usize) -> Vec<f32> {
 fn cache_path(def: &HillsDef) -> Option<std::path::PathBuf> {
     use std::hash::{Hash, Hasher};
     let mut hs = std::collections::hash_map::DefaultHasher::new();
-    def.hash(&mut hs);
+    // the launch spot doesn't change the ground: maps that only differ there share it
+    let mut d = def.clone();
+    d.launch.clear();
+    d.hash(&mut hs);
     5u32.hash(&mut hs); // bump when the generator changes
     let base = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?;
     Some(base.join("propwash").join(format!("hills-{:016x}.bin", hs.finish())))
@@ -646,6 +656,7 @@ impl Hills {
             cover: Cover { res: 0, a: Vec::new(), b: Vec::new() },
             spawn: Vec3::ZERO,
             spawn_yaw: 0.0,
+            clearing: (Vec2::ZERO, Vec2::X, 85.0, 85.0, 85.0),
             town: (Vec2::ZERO, Vec2::ZERO),
             raw_rivers: rivers.clone(),
             valley_grid: river_grid.clone(),
@@ -844,6 +855,9 @@ impl Hills {
     }
 
     fn find_spawn(&mut self) {
+        if self.def.launch == "viaduct" && self.find_viaduct_spawn() {
+            return;
+        }
         // a grassy hilltop near the middle with the sea in view, close to a road
         let def = &self.def;
         let c = Vec2::new(coast(def, 0.0) + plain_width(def, 0.0) + 2200.0, def.center[1] as f32 + 200.0);
@@ -873,6 +887,63 @@ impl Hills {
         self.spawn = Vec3::new(p.x, self.grid_height(p), p.y);
         // face east, into the hills and the sun
         self.spawn_yaw = -90.0;
+        self.clearing = (p, Vec2::X, 85.0, 85.0, 85.0);
+    }
+
+    /// The floodplain meadow just upstream of where the motorway crosses the main river: flat
+    /// grass beside the gravel bars, the viaduct's piers a stone's throw away.
+    fn find_viaduct_spawn(&mut self) -> bool {
+        let Some(mw) = self.roads.iter().find(|r| r.kind == RoadKind::Motorway) else { return false };
+        let Some(river) = self.rivers.first() else { return false };
+        let cross = |a: Vec2, b: Vec2, c: Vec2, d: Vec2| -> Option<Vec2> {
+            let r = b - a;
+            let s = d - c;
+            let den = r.perp_dot(s);
+            if den.abs() < 1e-6 {
+                return None;
+            }
+            let t = (c - a).perp_dot(s) / den;
+            let u = (c - a).perp_dot(r) / den;
+            ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then(|| a + r * t)
+        };
+        let mut hit = None;
+        'outer: for i in 0..river.pts.len() - 1 {
+            for w in mw.pts.windows(2) {
+                if let Some(x) = cross(river.pts[i], river.pts[i + 1], w[0].xz(), w[1].xz()) {
+                    hit = Some((i, x));
+                    break 'outer;
+                }
+            }
+        }
+        let Some((i, x)) = hit else { return false };
+        // upstream along the river, and across it
+        let up = (river.pts[i.saturating_sub(20)] - river.pts[(i + 20).min(river.pts.len() - 1)]).normalize_or_zero();
+        let side = Vec2::new(-up.y, up.x);
+        let level = river.level[i];
+        let mut best = (f32::MIN, None);
+        for a in 4..30 {
+            for sgn in [-1.0f32, 1.0] {
+                for c in 0..14 {
+                    let p = x + up * (a as f32 * 15.0) + side * sgn * (river.gravel[i] * 0.5 + 25.0 + c as f32 * 12.0);
+                    if self.river_at(p).is_some_and(|r| r.dist < r.gravel * 0.5 + 12.0) || self.road_distance(p) < 30.0 {
+                        continue;
+                    }
+                    let h = self.height(p.x, p.y);
+                    let g = self.grid_gradient(p).length();
+                    let score = -g * 300.0 - (h - level - 3.0).abs() * 2.0 - (a as f32 * 15.0 - 160.0).abs() * 0.05;
+                    if score > best.0 {
+                        best = (score, Some(p));
+                    }
+                }
+            }
+        }
+        let Some(p) = best.1 else { return false };
+        self.spawn = Vec3::new(p.x, self.height(p.x, p.y), p.y);
+        // face up the valley, towards the mountains
+        self.spawn_yaw = (-up.x).atan2(-up.y).to_degrees();
+        // a long meadow up the valley floor to take off over
+        self.clearing = (p, up, 650.0, 220.0, 140.0);
+        true
     }
 
     fn place_houses(&mut self) {
@@ -965,7 +1036,7 @@ impl Hills {
                 let p = b + side * (road.width * 0.5 + 9.0 + rand() * 16.0) + d * (rand() - 0.5) * 10.0;
                 let h = self.grid_height(p);
                 let density = vill(p) * (1.0 - smoothstep(500.0, 900.0, h));
-                if rand() > density * 0.9 || h < 2.0 || p.distance(spawn) < 120.0 {
+                if rand() > density * 0.9 || h < 2.0 || p.distance(spawn) < 120.0 || self.clearing_at(p) > 0.0 {
                     continue;
                 }
                 if self.grid_gradient(p).length() > 0.55 || self.road_distance(p) < road.width * 0.5 + 6.0 || self.river_at(p).is_some_and(|r| r.dist < r.gravel * 0.5 + 25.0) {
@@ -1012,7 +1083,7 @@ impl Hills {
             let dist = p.x - coast(&def, p.y);
             let density = vill(p) * (1.0 - smoothstep(450.0, 800.0, h)) * smoothstep(150.0, 400.0, dist) * (1.0 - smoothstep(9000.0, 11000.0, dist));
             let near_road = 1.0 - smoothstep(60.0, 450.0, self.road_distance(p));
-            if rand() > density * density * (0.15 + 0.85 * near_road) || h < 2.0 || p.distance(spawn) < 150.0 {
+            if rand() > density * density * (0.15 + 0.85 * near_road) || h < 2.0 || p.distance(spawn) < 150.0 || self.clearing_at(p) > 0.0 {
                 continue;
             }
             if self.grid_gradient(p).length() > 0.45 || self.road_distance(p) < 10.0 || self.river_at(p).is_some_and(|r| r.dist < r.gravel * 0.5 + 25.0) || !fits(&taken, p, 18.0) {
@@ -1086,7 +1157,18 @@ impl Hills {
     }
 
     /// Land cover at p: ([forest, fields, town, tea], [gravel, beach, rock, gardens]).
+    /// 1 inside the launch clearing, fading to 0 over 40 m outside it.
+    fn clearing_at(&self, p: Vec2) -> f32 {
+        let (c, ax, ahead, behind, half) = self.clearing;
+        let d = p - c;
+        let along = d.dot(ax);
+        let across = d.perp_dot(ax).abs();
+        let out_along = if along > 0.0 { along - ahead } else { -along - behind };
+        1.0 - smoothstep(-10.0, 40.0, out_along.max(across - half))
+    }
+
     fn cover_at(&self, def: &HillsDef, p: Vec2, village: f32, spawn: Vec2) -> ([f32; 4], [f32; 4]) {
+        let _ = spawn;
         let s = def.seed;
         let h = self.grid_height(p);
         let slope = self.grid_gradient(p).length();
@@ -1119,7 +1201,7 @@ impl Hills {
         // tea terraces on moderate slopes near villages
         let tea = smoothstep(0.08, 0.14, slope) * (1.0 - smoothstep(0.35, 0.5, slope)) * smoothstep(0.15, 0.4, village + 0.2 * n1) * smoothstep(0.58, 0.66, fbm(p / 420.0, 3, s + 102) * 0.5 + 0.5) * (1.0 - smoothstep(500.0, 700.0, h));
         // the launch hill: open grass
-        let open = 1.0 - smoothstep(60.0, 110.0, p.distance(spawn));
+        let open = self.clearing_at(p);
         let keep = (1.0 - gravel) * (1.0 - beach) * (1.0 - town) * (1.0 - open);
         // street trees and gardens in town
         let forest = (forest * keep * (1.0 - tea)).max(town * 0.2 * smoothstep(0.3, 0.7, n2)).min(1.0 - rock.min(1.0));

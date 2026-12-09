@@ -1,0 +1,48 @@
+# Cumulus over the hills: the Black Sea Hills on a clear late-winter day with cumulus building
+# over the mountains. Launch from the meadow by the river under the motorway viaduct, climb over
+# the foothills towards the cloud bank lying on the ridge, and fly in, around and above the
+# towers, with the coast and the sea far below in the west. (After the flight in "4K FPV
+# clouds, I missed you" by FPV drones adventures.)
+# Physically based sky, real-time sun and shadows, volumetric clouds. See maps/README.md.
+
+name = "Cumulus Hills"
+spawn = [0.0, 0.0]
+pilot = [3.0, 1.7, 2.0]
+
+[terrain]
+style = "hills"
+
+[terrain.hills]
+seed = 3
+launch = "viaduct"
+
+[atmosphere]
+exposure = 14.3
+shadow_distance = 1100.0
+first_cascade = 25.0
+haze = 1.8
+visibility = 45000.0
+sky_light = 2.0
+
+[sun]
+elevation = 31.0
+azimuth = 195.0             # south: late-winter midday
+illuminance = 118000.0
+color = [1.0, 0.96, 0.9]
+
+[clouds]
+wind = [5.0, 1.0]
+visibility = 70000.0
+
+# fair-weather cumulus over the foothills, building into towers and a near-solid bank on the
+# mountain ridge
+[[clouds.layer]]
+kind = "cumulus"
+base = 1700.0
+top = 4100.0
+coverage = 0.11
+variation = 0.2
+patch_size = 6000.0
+over_mountains = 0.45
+mountain_height = 1200.0
+seed = 4

@@ -88,6 +88,9 @@ pub struct MapFile {
     /// Physically based sky with real-time sun and shadows instead of baked lighting.
     #[serde(default)]
     pub atmosphere: Option<crate::terrain::AtmosphereDef>,
+    /// Volumetric cloud layers. See clouds.rs.
+    #[serde(default)]
+    pub clouds: Option<crate::clouds::CloudsDef>,
     /// Built from `terrain` when the map is loaded.
     #[serde(skip)]
     pub ground: Option<std::sync::Arc<crate::terrain::Terrain>>,
@@ -324,6 +327,10 @@ pub fn parse_map_file(path: &str) -> Result<MapFile, String> {
         if let Some(h) = &t.hills {
             map.spawn = [map.spawn[0] + h.spawn.x, map.spawn[1] + h.spawn.z];
             map.pilot = [map.pilot[0] + h.spawn.x, map.pilot[1], map.pilot[2] + h.spawn.z];
+            // a launch spot the terrain picked comes with the way to face
+            if !h.def.launch.is_empty() {
+                map.spawn_yaw = h.spawn_yaw;
+            }
         }
         // On terrain maps the spawn and pilot heights are above the ground.
         map.spawn_height += t.height(map.spawn[0], map.spawn[1]);
@@ -530,6 +537,7 @@ pub fn spawn_map(
     commands.insert_resource(crate::terrain::Outdoor {
         terrain: map.ground.clone(),
         atmosphere: map.atmosphere.clone(),
+        clouds: map.clouds.clone(),
         generation: GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
     });
 

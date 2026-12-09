@@ -52,6 +52,7 @@ Other keys:
 | N | Motor sound on/off (off by default) |
 | F1 | Radio setup (live raw axes) |
 | F9 | DVR recording on/off |
+| F3 | FPS meter (average FPS, frame time and the slowest recent frame) |
 | Ctrl+Q | Quit |
 
 ## What's simulated

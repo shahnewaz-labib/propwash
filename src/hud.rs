@@ -12,6 +12,17 @@ pub struct FpvCamera;
 #[derive(Component)]
 struct CalibrationText;
 
+#[derive(Component)]
+struct FpsText;
+
+/// Frames counted for the FPS meter since its last update.
+#[derive(Default)]
+struct FpsWindow {
+    frames: u32,
+    time: f32,
+    worst: f32,
+}
+
 #[derive(Resource, Default)]
 struct View {
     line_of_sight: bool,
@@ -24,7 +35,7 @@ impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<View>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (toggles, update_camera, update_calibration));
+            .add_systems(Update, (toggles, update_camera, update_calibration, fps_meter));
     }
 }
 
@@ -37,6 +48,16 @@ fn setup(mut commands: Commands, target: Res<crate::video::VideoTarget>) {
         Transform::default(),
     ));
 
+    commands.spawn((
+        FpsText,
+        Text::new(""),
+        TextFont { font_size: bevy::text::FontSize::Px(15.0), ..default() },
+        TextColor(Color::srgb(0.75, 1.0, 0.8)),
+        BackgroundColor(Color::BLACK.with_alpha(0.55)),
+        Visibility::Hidden,
+        Node { position_type: PositionType::Absolute, right: px(8), top: px(8), padding: UiRect::axes(px(8), px(4)), ..default() },
+        GlobalZIndex(40),
+    ));
     commands.spawn((
         CalibrationText, Text::new(""), TextFont { font_size: bevy::text::FontSize::Px(18.0), ..default() }, TextColor(Color::srgb(0.6, 1.0, 0.7)),
         BackgroundColor(Color::BLACK.with_alpha(0.75)),
@@ -136,3 +157,34 @@ fn update_calibration(
     text.0 = s;
 }
 
+
+/// FPS meter: average FPS and frame time over the last half second, plus the slowest frame in
+/// that window (a stutter shows up there even when the average looks fine).
+fn fps_meter(
+    time: Res<Time<Real>>,
+    cfg: Res<Config>,
+    mut win: Local<FpsWindow>,
+    mut text: Query<(&mut Text, &mut Visibility, &mut TextColor), With<FpsText>>,
+) {
+    let Ok((mut text, mut vis, mut color)) = text.single_mut() else { return };
+    let want = if cfg.video.show_fps { Visibility::Visible } else { Visibility::Hidden };
+    if *vis != want {
+        *vis = want;
+    }
+    if !cfg.video.show_fps {
+        *win = FpsWindow::default();
+        return;
+    }
+    let dt = time.delta_secs();
+    win.frames += 1;
+    win.time += dt;
+    win.worst = win.worst.max(dt);
+    if win.time >= 0.5 {
+        let fps = win.frames as f32 / win.time;
+        let avg_ms = win.time * 1000.0 / win.frames as f32;
+        text.0 = format!("{fps:.0} FPS  {avg_ms:.1} ms  (worst {:.1} ms)", win.worst * 1000.0);
+        // green when smooth, yellow under 60, red under 30
+        color.0 = if fps >= 60.0 { Color::srgb(0.75, 1.0, 0.8) } else if fps >= 30.0 { Color::srgb(1.0, 0.85, 0.3) } else { Color::srgb(1.0, 0.4, 0.3) };
+        *win = FpsWindow::default();
+    }
+}

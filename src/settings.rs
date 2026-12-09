@@ -96,6 +96,7 @@ fn items() -> Vec<Item> {
                 c.video.height = h;
             },
         },
+        Item { label: "FPS meter (F3)", get: |c| if c.video.show_fps { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.video.show_fps = !c.video.show_fps },
         Item { label: "FPS cap", get: |c| if c.video.fps_cap > 0.0 { format!("{:.0}", c.video.fps_cap) } else { "off".into() }, adjust: |c, d| c.video.fps_cap = cycle(&c.video.fps_cap, &[0.0, 60.0, 90.0, 120.0, 144.0, 165.0, 240.0], d) },
         Item { label: "Present mode", get: |c| c.video.present_mode.clone(), adjust: |c, d| c.video.present_mode = cycle(&c.video.present_mode, &["mailbox".to_string(), "immediate".into(), "vsync".into()], d) },
         Item { label: "VTX power", get: |c| format!("{:.0} dBm ({:.0} mW)", c.video.vtx_power_dbm, 10f32.powf(c.video.vtx_power_dbm / 10.0)), adjust: |c, d| step(&mut c.video.vtx_power_dbm, d, 1.0, 0.0, 30.0) },
@@ -172,6 +173,11 @@ fn menu_input(
             vtime.unpause();
             save(&cfg, &mut watch);
         }
+    }
+    // F3 shows/hides the FPS meter (saved).
+    if keys.just_pressed(KeyCode::F3) {
+        cfg.video.show_fps = !cfg.video.show_fps;
+        save(&cfg, &mut watch);
     }
     // N mutes/unmutes the motor sound while flying (saved, so it sticks).
     if !open.0 && keys.just_pressed(KeyCode::KeyN) {

@@ -224,6 +224,8 @@ pub struct VideoConfig {
     pub digital_scale: f32,
     /// Digital: motion blur from the camera's shutter, like real HD footage.
     pub motion_blur: bool,
+    /// FPS meter in the corner (F3 toggles it).
+    pub show_fps: bool,
 }
 
 impl VideoConfig {
@@ -258,6 +260,7 @@ impl Default for VideoConfig {
             fps_cap: 0.0,
             digital_scale: 1.4,
             motion_blur: true,
+            show_fps: false,
         }
     }
 }

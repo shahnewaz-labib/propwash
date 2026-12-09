@@ -388,7 +388,6 @@ mod map_probe {
         let info = crate::world::MapInfo { name: String::new(), spawn: Vec3::new(map.spawn[0], map.spawn_height, map.spawn[1]), spawn_yaw: map.spawn_yaw, pilot: Vec3::ZERO };
         let mut q = QuadState::at_spawn(&info, &cfg.quad);
         let col = Colliders(vec![], map.ground.clone());
-        let w = cfg.quad.wing.clone().unwrap();
         let mut s = Sticks { angle_mode: true, ..default() };
         for k in 0..(12 * PHYSICS_HZ as usize) {
             let t = k as f32 / PHYSICS_HZ as f32;

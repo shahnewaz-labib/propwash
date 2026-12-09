@@ -1041,6 +1041,7 @@ fn spawn_static(
         };
         let mut vlen = 0.0;
         let mut last_pillar = -100.0;
+        let mut was_tunnel = false;
         for i in 0..pts.len() {
             let dir = (pts[(i + 1).min(pts.len() - 1)] - pts[i.saturating_sub(1)]).with_y(0.0).normalize_or_zero();
             let side = Vec3::new(-dir.z, 0.0, dir.x);
@@ -1055,14 +1056,22 @@ fn spawn_static(
             let v = vlen / (road.width * 2.0);
             b.uv.push([u0, v]);
             b.uv.push([u1, v]);
-            if i > 0 {
+            let p = pts[i];
+            let ground = h.height_natural(p.x, p.z);
+            let over_river = h.river_at(Vec2::new(p.x, p.z)).is_some_and(|r| r.dist < r.gravel * 0.5 + 8.0);
+            let clear = if over_river { (p.y - ground).max(3.5) } else { p.y - ground };
+            let in_tunnel = clear < -19.0;
+            if i > 0 && !in_tunnel && !was_tunnel {
                 let k = (i as u32 - 1) * 2;
                 b.idx.extend_from_slice(&[k, k + 1, k + 2, k + 1, k + 3, k + 2]);
             }
+            // a tunnel portal where the road goes into the hill
+            if i > 0 && in_tunnel != was_tunnel {
+                let at = c + Vec3::Y * 3.5;
+                bridge.cuboid(at, Vec3::new(half + 2.0, 4.5, 1.2), dir.x.atan2(dir.z), concrete, concrete);
+            }
+            was_tunnel = in_tunnel;
             // bridge deck sides and pillars where the road is well above the natural ground
-            let p = pts[i];
-            let ground = h.height_natural(p.x, p.z);
-            let clear = p.y - ground;
             if clear > 3.0 && i > 0 {
                 let q = pts[i - 1] - o;
                 let qside = {

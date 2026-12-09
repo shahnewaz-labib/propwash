@@ -732,13 +732,11 @@ impl Hills {
         let (zmin, zmax) = (def.center[1] as f32 - half, def.center[1] as f32 + half);
         let all = (self.origin + Vec2::splat(self.cell * 2.0), self.origin + Vec2::splat(def.size as f32 - self.cell * 2.0));
 
-        // Motorway: along the foot of the hills, gentle grades, kept low.
-        let mx = |z: f32| coast(&def, z) + plain_width(&def, z) * 0.9;
-        let mcost = RouteCost { grade: 0.035, altitude: 0.004, corridor: Some(&mx), blocked: &blocked, river: &river };
-        if let Some(path) = self.route(Vec2::new(mx(zmin), zmin), &|_| false, Some(Vec2::new(mx(zmax), zmax)), &mcost, all) {
-            let pts = smooth_path(&path, 500.0, 12.0);
-            self.add_road(pts, 21.0, RoadKind::Motorway, 25);
-        }
+        // Motorway: a long, nearly straight alignment through the foothills; its smoothed profile
+        // puts it on viaducts over the valleys and through cuttings and tunnels in the spurs.
+        let mx = |z: f32| coast(&def, z) + plain_width(&def, z) + 330.0;
+        let line: Vec<Vec2> = (0..=((zmax - zmin) / 12.0) as usize).map(|i| zmin + i as f32 * 12.0).map(|z| Vec2::new(mx(z), z)).collect();
+        self.add_road(smooth_path(&line, 900.0, 12.0), 21.0, RoadKind::Motorway, 45);
 
         eprintln!("  motorway {:.2}", tm.elapsed().as_secs_f32());
         // Coast road just behind the beach.
@@ -831,11 +829,11 @@ impl Hills {
         if pts.len() < 2 {
             return;
         }
-        let ground: Vec<f32> = pts.iter().map(|&p| self.grid_height(p).max(1.2)).collect();
+        let ground: Vec<f32> = pts.iter().map(|&p| self.grid_height(p).max(if kind == RoadKind::Motorway { 8.0 } else { 1.2 })).collect();
         let mut h = smooth_values(&ground, smooth);
         if kind == RoadKind::Motorway {
             // motorways: long smoothing (viaducts over valleys, cuttings through spurs)
-            h = smooth_values(&smooth_values(&ground, smooth), smooth);
+            h = smooth_values(&smooth_values(&smooth_values(&ground, smooth), smooth), smooth);
         }
         let id = self.roads.len() as u32;
         let reach = width * 0.5 + 40.0;
@@ -1232,7 +1230,9 @@ impl Hills {
         let g = self.grid_gradient_fast(p);
         let rough = smoothstep(0.04, 0.3, g) * smoothstep(0.0, 4.0, base);
         let mut h = base + rough * (2.2 * fbm(p / 70.0, 3, s + 200) + 0.5 * perlin(p / 13.0, s + 201)) + 0.25 * perlin(p / 23.0, s + 202) * smoothstep(1.0, 3.0, base);
+        let mut on_river = false;
         if let Some(r) = self.river_at(p) {
+            on_river = r.dist < r.gravel * 0.5 + 12.0;
             let half_g = r.gravel * 0.5;
             if r.dist < half_g + 25.0 {
                 let half_w = r.width * 0.5;
@@ -1247,14 +1247,16 @@ impl Hills {
                 h = bed + (h - bed) * k;
             }
         }
-        if let Some((d, rh, ri)) = self.road_at(p).filter(|_| roads) {
+        // roads cross rivers on bridges: never fill the river bed
+        if let Some((d, rh, ri)) = self.road_at(p).filter(|_| roads && !on_river) {
             let road = &self.roads[ri];
             let half = road.width * 0.5 + 0.8;
             let fill = rh - h;
-            // embankments 1:1.5; no fill under bridges (more than ~5 m up)
-            let bank = half + 2.0 + fill.abs() * 1.5;
+            // embankments 1:1.5; no fill under bridges (more than ~5 m up), and no cutting more
+            // than ~20 m deep (the road is in a tunnel there)
+            let bank = half + 2.0 + fill.abs().min(22.0) * 1.5;
             if d < bank {
-                let bridge = smoothstep(3.5, 6.0, fill);
+                let bridge = smoothstep(3.5, 6.0, fill).max(smoothstep(16.0, 21.0, -fill));
                 let k = smoothstep(half, bank, d);
                 let target = rh - 0.12;
                 h = (target + (h - target) * k) * (1.0 - bridge) + h * bridge;
@@ -1439,5 +1441,28 @@ mod tests {
             let row: Vec<String> = (-4..=14).map(|k| format!("{:6.0}", h.height(k as f32 * 1000.0 - 1000.0, z))).collect();
             println!("z={z:6}: {}", row.join(""));
         }
+    }
+}
+
+#[cfg(test)]
+mod probe {
+    use super::*;
+    /// Print a few landmarks (for picking camera spots).
+    #[test]
+    #[ignore]
+    fn landmarks() {
+        let h = Hills::new(HillsDef::default());
+        for z in [-3000.0f32, 0.0, 3000.0] {
+            println!("coast at z={z}: x={:.0}", coast(&h.def, z));
+        }
+        let m = &h.roads.iter().find(|r| r.kind == RoadKind::Motorway).unwrap().pts;
+        let bridge: Vec<&Vec3> = m.iter().filter(|p| p.y - h.height_natural(p.x, p.z) > 8.0).collect();
+        println!("motorway bridge points: {} e.g. {:?}", bridge.len(), bridge.get(bridge.len() / 2));
+        for p in m.iter().step_by(60) {
+            println!("  mw {:7.0} {:7.0}  road {:6.1}  natural {:6.1}  coast+ {:5.0}", p.x, p.z, p.y, h.height_natural(p.x, p.z), p.x - coast(&h.def, p.z));
+        }
+        println!("town {:?}", h.town);
+        let r = &h.rivers[0];
+        println!("river mouth {:?}", r.pts.last());
     }
 }

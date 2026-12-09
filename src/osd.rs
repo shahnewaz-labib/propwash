@@ -228,18 +228,21 @@ fn update_link(cfg: Res<Config>, q: Res<QuadState>, colliders: Res<Colliders>, m
         .count() as f32
         // a hill or dune between you and the quad blocks like a few walls
         + colliders.1.as_ref().map_or(0.0, |t| if t.segment_hits(pilot, q.pos) { 3.0 } else { 0.0 });
-    link.rssi_dbm = -38.0 - 20.0 * d.log10() - 9.0 * walls;
+    // Control link: an ELRS-class 2.4 GHz radio (~100 mW, -20 dBm at 1 m, good for 10+ km in the open)
+    link.rssi_dbm = -20.0 - 20.0 * d.log10() - 9.0 * walls;
     // Video: VTX power - free-space loss at 5.8 GHz (47.7 dB @ 1 m) - walls. Analog stays clean
     // down to about -75 dBm and is mostly snow by -92 dBm.
     link.video_dbm = cfg.video.vtx_power_dbm - 47.7 - 20.0 * d.log10() - cfg.video.wall_loss_db * walls;
     link.video_quality = if cfg.video.digital() {
-        // Digital: perfect picture down to about -84 dBm, then a short cliff (bitrate drops,
-        // blocks, stutter) until it's lost around -97 dBm.
-        ((link.video_dbm + 97.0) / 13.0).clamp(0.0, 1.0)
+        // Digital: antenna gain on both ends (+5 dB), a perfect picture down to about -88 dBm,
+        // then a short cliff (bitrate drops, blocks, stutter) until it's lost around -100 dBm.
+        // 25 mW: clean to ~1 km; 1 W: clean to ~6 km.
+        link.video_dbm += 5.0;
+        ((link.video_dbm + 100.0) / 12.0).clamp(0.0, 1.0)
     } else {
         ((link.video_dbm + 92.0) / 17.0).clamp(0.0, 1.0)
     };
-    let margin = link.rssi_dbm - (-95.0); // dB above receiver sensitivity
+    let margin = link.rssi_dbm - (-105.0); // dB above receiver sensitivity
     link.lq = (100.0 - (10.0 - margin).max(0.0) * 8.0).clamp(0.0, 100.0) as u32;
 }
 

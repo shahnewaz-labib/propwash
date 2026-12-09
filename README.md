@@ -36,7 +36,8 @@ The sim opens on a main menu (keyboard arrows + Enter, or the radio sticks):
     It cruises around 65 km/h on half throttle (4-5 A, 40+ minutes on 5000 mAh), tops out near
     120 km/h and glides at about 9:1. On the keyboard it starts in ANGLE.
 
-  Picking a drone loads its physics into `[quad]`, plus its camera uptilt and OSD craft name.
+  Picking a drone loads its physics into `[quad]`, plus its camera uptilt, OSD craft name and a
+  typical VTX power (25 mW whoop, 500 mW 5", 1 W for the Dolphin's O4 Air Unit Pro).
 - **Map** cycles the maps, with a description of each.
 - **Video** switches between analog and digital HD.
 - **Settings** opens the same settings menu as Esc in flight. In flight, Esc also has

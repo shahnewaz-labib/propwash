@@ -14,6 +14,8 @@ pub struct Drone {
     pub specs: &'static [(&'static str, &'static str)],
     pub uptilt: f32,
     pub quad: fn() -> QuadConfig,
+    /// The VTX power this kind of craft usually runs (dBm).
+    pub vtx_dbm: f32,
     /// Rough size (m), for framing the menu preview.
     pub size: f32,
 }
@@ -37,6 +39,7 @@ pub fn all() -> [Drone; 3] {
             ],
             uptilt: 15.0,
             quad: QuadConfig::default,
+            vtx_dbm: 14.0,
             size: 0.08,
         },
         Drone {
@@ -56,6 +59,7 @@ pub fn all() -> [Drone; 3] {
             ],
             uptilt: 30.0,
             quad: five_inch,
+            vtx_dbm: 27.0,
             size: 0.33,
         },
         Drone {
@@ -75,6 +79,7 @@ pub fn all() -> [Drone; 3] {
             ],
             uptilt: 0.0,
             quad: dolphin,
+            vtx_dbm: 30.0,
             size: 0.85,
         },
     ]
@@ -102,6 +107,7 @@ pub fn select(cfg: &mut Config, id: &str) {
     cfg.quad = (d.quad)();
     cfg.camera.uptilt = d.uptilt;
     cfg.osd.craft_name = d.craft.to_string();
+    cfg.video.vtx_power_dbm = d.vtx_dbm;
 }
 
 /// 5" freestyle on 6S: 2207 1950KV, 5.1x3.1x3 props, 6S 1100 mAh, ~650 g all-up.

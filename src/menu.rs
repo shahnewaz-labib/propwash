@@ -318,7 +318,9 @@ fn navigate(
             }
         }
         Item::Video if d != 0 || enter => {
-            cfg.video.system = if cfg.video.digital() { "analog".into() } else { "digital".into() };
+            let modes = ["analog", "digital", "gopro"];
+            let i = modes.iter().position(|m| *m == cfg.video.system).unwrap_or(0) as i32;
+            cfg.video.system = modes[(i + if d == 0 { 1 } else { d }).rem_euclid(modes.len() as i32) as usize].into();
             save.0 = true;
         }
         Item::Settings if enter => settings_open.0 = true,
@@ -362,7 +364,7 @@ fn refresh(
             Item::Fly => "FLY".to_string(),
             Item::Drone => format!("Drone  {}", arrows(drone.short)),
             Item::Map => format!("Map    {}", arrows(&map.1)),
-            Item::Video => format!("Video  {}", arrows(if cfg.video.digital() { "DIGITAL HD" } else { "ANALOG" })),
+            Item::Video => format!("Video  {}", arrows(if cfg.video.gopro() { "GOPRO" } else if cfg.video.digital() { "DIGITAL HD" } else { "ANALOG" })),
             Item::Settings => "Settings".to_string(),
             Item::Quit => "Quit".to_string(),
         };

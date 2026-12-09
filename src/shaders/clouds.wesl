@@ -31,7 +31,7 @@ struct Clouds {
     shadow: vec4<f32>,
     shadow_x: vec4<f32>,
     shadow_y: vec4<f32>,
-    // x = frame number
+    // x = frame number, y = march resolution divisor
     frame: vec4<f32>,
 }
 
@@ -243,7 +243,7 @@ fn main(in: FullscreenVertexOutput) -> MarchOut {
     // this pass runs at half resolution: each texel stands for the top left of its 2x2 full
     // resolution pixels (the composite pass knows that and matches depths)
     let hp = floor(in.position.xy);
-    let fpix = hp * 2.0;
+    let fpix = hp * cl.frame.y;
     let uv = (fpix + 0.5) / view.viewport.zw;
 
     // the ray, built in view space: subtracting the camera position from a world-space point on

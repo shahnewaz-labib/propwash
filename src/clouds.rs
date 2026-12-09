@@ -173,7 +173,7 @@ pub struct CloudUniform {
     /// world directions of the shadow map's x and y
     pub shadow_x: Vec4,
     pub shadow_y: Vec4,
-    /// x = frame number (for the jitter)
+    /// x = frame number (for the jitter), y = march resolution divisor (1 = full, 2 = half)
     pub frame: Vec4,
 }
 
@@ -536,6 +536,7 @@ fn update_clouds(
     textures: Res<CloudTextures>,
     mut sun: Query<(Entity, &DirectionalLight, &mut Transform, Has<DirectionalLightTexture>), With<crate::terrain::Sun>>,
     cam: Query<(&GlobalTransform, &Camera), (With<Camera3d>, Without<crate::terrain::Sun>)>,
+    quality: Res<crate::quality::Quality>,
 ) {
     let Some(def) = state.def.clone() else {
         for (e, _, mut t, has) in &mut sun {
@@ -592,7 +593,8 @@ fn update_clouds(
     u.amb_bottom = (bounce + amb_col * sky * 0.25).extend(def.layers.len().min(3) as f32);
     u.weather.w = tsec;
     u.frame.x = (u.frame.x + 1.0) % 1024.0;
-    u.params = Vec4::new(80_000.0, def.visibility, 200.0, if def.shadows { 1.0 } else { 0.0 });
+    u.params = Vec4::new(80_000.0, def.visibility, quality.cloud_steps, if def.shadows { 1.0 } else { 0.0 });
+    u.frame.y = if quality.clouds_full_res { 1.0 } else { 2.0 };
     let w = Vec2::from(def.wind) * tsec;
     u.wind = Vec4::new(-w.x, -w.y, -w.x * 1.3, -w.y * 1.3);
     for (i, l) in def.layers.iter().take(3).enumerate() {
@@ -931,7 +933,8 @@ fn prepare_clouds(
         let resolve_pipeline = pipeline.resolve_pipeline(&cache);
         let composite_pipeline = pipeline.composite_pipeline(&cache, target.main_texture_format(), ms);
         let Some(depth_view) = depth.attachment.depth_stencil_views().depth_only_view() else { continue };
-        let (w, h) = (view.viewport.z.div_ceil(2).max(1), view.viewport.w.div_ceil(2).max(1));
+        let div = (u.frame.y as u32).max(1);
+        let (w, h) = (view.viewport.z.div_ceil(div).max(1), view.viewport.w.div_ceil(div).max(1));
         let hist = histories.0.entry(e).or_insert_with(|| History::new(&device, w, h));
         if hist.size != (w, h) {
             *hist = History::new(&device, w, h);

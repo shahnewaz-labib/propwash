@@ -1,4 +1,5 @@
 mod bake;
+mod bench;
 mod bfimport;
 mod clouds;
 mod config;
@@ -11,6 +12,7 @@ mod input;
 mod menu;
 mod osd;
 mod plane;
+mod quality;
 mod quad;
 mod radio;
 mod replay;
@@ -56,13 +58,40 @@ fn main() {
     if let Some(m) = args.iter().position(|a| a == "--map").and_then(|i| args.get(i + 1)) {
         cfg.map = m.clone();
     }
+    // a benchmark over several maps runs each in its own process
+    if let Some(code) = bench::run_children(&args) {
+        std::process::exit(code);
+    }
     let tour = tour::TourArgs::from_args(&args);
-    if tour.is_some() {
+    let bench = bench::Bench::from_args(&args);
+    if tour.is_some() || bench.is_some() {
         cfg.sound.enabled = false;
         cfg.ghost = false;
     }
+    let mut window_size = None;
+    if let Some(b) = &bench {
+        // comparable runs: the built-in defaults (with the Dolphin, so outdoor maps get a plane's
+        // camera), not whatever fpv-sim.toml says, unless asked
+        if !args.iter().any(|a| a == "--user-config") {
+            cfg = config::Config::default();
+            cfg.drone = "dolphin".into();
+            cfg.video.system = "digital".into();
+            drones::ensure_consistent(&mut cfg);
+            cfg.sound.enabled = false;
+            cfg.ghost = false;
+        }
+        // measure the real work: no vsync or frame cap, a fixed picture size, the chosen video
+        cfg.map = b.first_map();
+        cfg.video.present_mode = "immediate".into();
+        cfg.video.fps_cap = 0.0;
+        cfg.video.show_fps = false;
+        if let Some(v) = args.iter().position(|a| a == "--video").and_then(|i| args.get(i + 1)) {
+            cfg.video.system = v.clone();
+        }
+        window_size = Some(b.window_size());
+    }
     let mut app = App::new();
-    let start = if tour.is_some() { menu::AppState::Flying } else { menu::AppState::Menu };
+    let start = if tour.is_some() || bench.is_some() { menu::AppState::Flying } else { menu::AppState::Menu };
     app
         // Radios are read through our own gilrs instance (radio.rs), which handles hotplug.
         .add_plugins(DefaultPlugins.build().disable::<bevy::gilrs::GilrsPlugin>().set(WindowPlugin {
@@ -70,24 +99,30 @@ fn main() {
                 title: "fpv-sim".into(),
                 present_mode: settings::present_mode(&cfg.video.present_mode),
                 mode: WindowMode::Windowed,
+                resolution: window_size.map_or_else(default, |s| bevy::window::WindowResolution::new(s.x, s.y)),
                 ..default()
             }),
             ..default()
         }).set(bevy::render::RenderPlugin {
             // A tour video must not show half-loaded frames while shaders compile.
-            synchronous_pipeline_compilation: tour.is_some(),
+            synchronous_pipeline_compilation: tour.is_some() || bench.is_some(),
             ..default()
         }))
         .insert_resource(cfg)
         .add_plugins((radio::RadioPlugin, input::InputPlugin, world::WorldPlugin, quad::QuadPlugin, hud::HudPlugin, osd::OsdPlugin, video::VideoPlugin, sound::SoundPlugin))
         .insert_state(start)
         .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin, clouds::CloudsPlugin, menu::MenuPlugin))
-        .add_plugins(bevy::post_process::auto_exposure::AutoExposurePlugin)
+        .add_plugins((bevy::post_process::auto_exposure::AutoExposurePlugin, quality::QualityPlugin))
         .add_plugins(fps_logging);
     if let Some(t) = tour {
         app.insert_resource(t).add_plugins(tour::TourPlugin);
     }
-    app.run();
+    if let Some(b) = bench {
+        app.insert_resource(b).add_plugins(bench::BenchPlugin);
+    }
+    if let AppExit::Error(code) = app.run() {
+        std::process::exit(code.get() as i32);
+    }
 }
 
 /// `FPV_FPS=1` logs frame time / FPS once a second (for performance work).

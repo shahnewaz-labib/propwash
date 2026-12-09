@@ -563,6 +563,11 @@ fn draw_osd(
         }
     }
 
+    // The GoPro records the camera alone (no OSD, unless asked for)
+    if cfg.video.gopro() && !cfg.gopro.osd {
+        g.0.fill(b' ');
+    }
+
     // Only re-rasterise when a character changed. The HD canvas is big, so it's refreshed at
     // most 20 times a second (about what the flight controller's HD OSD link sends anyway).
     let new_layout = st.layout != Some(layout);

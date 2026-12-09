@@ -65,11 +65,13 @@ pub fn lens_for(cfg: &Config, line_of_sight: bool) -> Lens {
     if line_of_sight {
         return Lens { render_vfov: if cfg.video.digital() { 40f32 } else { 50f32 }.to_radians(), corner_angle: 0.0 };
     }
-    let half_h = (cfg.camera.fov * 0.5).to_radians();
+    // the GoPro has its own lens: Wide (barrel distortion) or Linear
+    let (fov, fisheye) = if cfg.video.gopro() { (cfg.gopro.fov, cfg.gopro.lens != "linear") } else { (cfg.camera.fov, cfg.video.fisheye) };
+    let half_h = (fov * 0.5).to_radians();
     // Edge positions as a fraction of the corner radius (4:3: 0.8 and 0.6).
     let diag = (1.0 + aspect * aspect).sqrt();
     let (ex, ey) = (aspect / diag, 1.0 / diag);
-    if cfg.video.digital() && cfg.video.fisheye {
+    if cfg.video.digital() && fisheye {
         // HD action-cam lens: between rectilinear and fisheye (r ~ a*angle + (1-a)*tan(angle)):
         // wide, straight-ish in the middle, bending towards the edges. Find the corner angle that
         // puts the configured horizontal FOV at the horizontal edge.
@@ -82,7 +84,7 @@ pub fn lens_for(cfg: &Config, line_of_sight: bool) -> Lens {
         let corner = 0.5 * (lo + hi);
         return Lens { render_vfov: 2.0 * (corner.tan() * ey).atan(), corner_angle: corner };
     }
-    if cfg.video.fisheye {
+    if fisheye {
         // Equidistant: angle grows linearly with the radius; the horizontal edge sits at `ex`.
         let corner = (half_h / ex).min(82f32.to_radians());
         Lens { render_vfov: 2.0 * (corner.tan() * ey).atan(), corner_angle: corner }
@@ -170,7 +172,8 @@ fn update_video(
     let sag = ((3.6 - q.voltage) / 0.6).clamp(0.0, 1.0);
     if let Some(mut m) = materials.get_mut(&handle.0) {
         let tan_c = if lens.corner_angle > 0.0 { lens.corner_angle.tan() } else { 0.0 };
-        let quality = if los.0 { 1.0 } else { link.video_quality };
+        // (the GoPro records onboard: no radio link in the way)
+        let quality = if los.0 || cfg.video.gopro() { 1.0 } else { link.video_quality };
         // 0 = clean, 1 = analog, 2 = digital
         let mode = if los.0 { 0.0 } else if cfg.video.digital() { 2.0 } else if cfg.video.analog { 1.0 } else { 0.0 };
         m.params = AnalogParams {
@@ -233,7 +236,7 @@ fn digital_freeze(
     let now = time.elapsed_secs();
     let q = link.video_quality;
     let mut frozen = false;
-    if cfg.video.digital() && !los.0 {
+    if cfg.video.digital() && !cfg.video.gopro() && !los.0 {
         if q < 0.04 {
             frozen = true; // signal lost: last frame stays up
         } else if now < freeze.until {
@@ -278,6 +281,7 @@ fn digital_resolution(
     target: Res<VideoTarget>,
     mut images: ResMut<Assets<Image>>,
     mut pending: Local<Option<(UVec2, f32)>>,
+    bench: Option<Res<crate::bench::Bench>>,
 ) {
     if !cfg.video.digital() {
         *pending = None;
@@ -285,10 +289,11 @@ fn digital_resolution(
     }
     let Ok(window) = window.single() else { return };
     let (_, size) = canvas(window, cfg.video.aspect());
-    let px = size * window.scale_factor() * cfg.video.digital_scale.clamp(0.5, 2.0);
-    // at most 4K-ish worth of pixels
-    let k = (8.3e6 / (px.x * px.y)).sqrt().min(1.0);
-    let want = UVec2::new(((px.x * k / 2.0).round() as u32 * 2).clamp(320, 3840), ((px.y * k / 2.0).round() as u32 * 2).clamp(180, 2160));
+    let (scale, max_px) = if cfg.video.gopro() { (cfg.gopro.render_scale.clamp(0.5, 3.0), 16.6e6) } else { (cfg.video.digital_scale.clamp(0.5, 2.0), 8.3e6) };
+    let px = bench.as_ref().map_or(size * window.scale_factor() * scale, |b| b.render_size(scale));
+    // at most 4K-ish worth of pixels (twice that for the GoPro)
+    let k = (max_px / (px.x * px.y)).sqrt().min(1.0);
+    let want = UVec2::new(((px.x * k / 2.0).round() as u32 * 2).clamp(320, 5760), ((px.y * k / 2.0).round() as u32 * 2).clamp(180, 3240));
     let Some(img) = images.get(&target.0) else { return };
     let have = UVec2::new(img.width(), img.height());
     if have == want {
@@ -322,7 +327,7 @@ fn digital_camera(
     mut commands: Commands,
     cfg: Res<Config>,
     outdoor: Res<crate::terrain::Outdoor>,
-    mut applied: Local<Option<(f32, bool)>>,
+    mut applied: Local<Option<(f32, bool, bool, u32)>>,
     cams: Query<(Entity, Has<DigitalCam>, Has<bevy::camera::Hdr>), With<crate::hud::FpvCamera>>,
 ) {
     use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
@@ -331,9 +336,12 @@ fn digital_camera(
     use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
     let base = outdoor.atmosphere.as_ref().map_or(bevy::camera::Exposure::default().ev100, |a| a.exposure);
     let want = cfg.video.digital();
+    let gopro = cfg.video.gopro();
+    let blur = if gopro { cfg.gopro.motion_blur } else { cfg.video.motion_blur };
+    let key = (base, blur, gopro, cfg.gopro.msaa);
     for (e, has_ae, has_hdr) in &cams {
         if want {
-            if has_ae && has_hdr && *applied == Some((base, cfg.video.motion_blur)) {
+            if has_ae && has_hdr && *applied == Some(key) {
                 continue;
             }
             let section = ColorGradingSection { saturation: 1.0, contrast: 1.06, gamma: 1.0, gain: 1.0, lift: 0.0 };
@@ -353,12 +361,34 @@ fn digital_camera(
                     highlights: section,
                 },
             ));
-            if cfg.video.motion_blur {
-                commands.entity(e).insert(MotionBlur { shutter_angle: 0.35, samples: 2 });
+            if gopro {
+                // the action camera: MSAA on top of supersampling, a 180 degree shutter, its
+                // natural colour profile, gentle sharpening
+                let msaa = match cfg.gopro.msaa {
+                    0 | 1 => Msaa::Off,
+                    2 => Msaa::Sample2,
+                    _ => Msaa::Sample4,
+                };
+                let natural = ColorGradingSection { saturation: 1.0, contrast: 1.03, gamma: 1.0, gain: 1.0, lift: 0.0 };
+                commands.entity(e).insert((
+                    msaa,
+                    Bloom { intensity: 0.04, ..Bloom::NATURAL },
+                    ContrastAdaptiveSharpening { enabled: true, sharpening_strength: 0.15, denoise: false },
+                    ColorGrading {
+                        global: ColorGradingGlobal { post_saturation: 1.05, ..default() },
+                        shadows: natural,
+                        midtones: natural,
+                        highlights: natural,
+                    },
+                ));
+            }
+            if blur {
+                let (shutter, samples) = if gopro { (0.5, 4) } else { (0.35, 2) };
+                commands.entity(e).insert(MotionBlur { shutter_angle: shutter, samples });
             } else {
                 commands.entity(e).remove::<MotionBlur>();
             }
-            *applied = Some((base, cfg.video.motion_blur));
+            *applied = Some(key);
         } else if has_ae {
             let mut ec = commands.entity(e);
             ec.remove::<(DigitalCam, Bloom, ContrastAdaptiveSharpening, MotionBlur)>().insert((ColorGrading::default(), Msaa::Sample4));

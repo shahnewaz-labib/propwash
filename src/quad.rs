@@ -127,7 +127,7 @@ impl Plugin for QuadPlugin {
             .init_resource::<QuadState>()
             .init_resource::<RaceState>()
             .add_systems(Update, spawn_quad)
-            .add_systems(FixedUpdate, (step_physics, race_gates).chain().run_if(in_state(crate::menu::AppState::Flying)))
+            .add_systems(FixedUpdate, (step_physics, race_gates).chain().run_if(in_state(crate::menu::AppState::Flying)).run_if(not(resource_exists::<crate::bench::Bench>)))
             .add_systems(Update, (handle_reset, sync_transform, highlight_next_gate));
     }
 }

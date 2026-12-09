@@ -24,7 +24,7 @@ struct FpsWindow {
 }
 
 #[derive(Resource, Default)]
-struct View {
+pub(crate) struct View {
     line_of_sight: bool,
     calibration: bool,
 }
@@ -84,7 +84,9 @@ fn toggles(
     }
 }
 
-fn update_camera(
+pub(crate) fn update_camera(
+    time: Res<Time>,
+    mut smooth: Local<Option<Quat>>,
     cfg: Res<Config>,
     view: Res<View>,
     q: Res<QuadState>,
@@ -115,10 +117,41 @@ fn update_camera(
         *t = Transform::from_translation(eye).looking_at(q.pos, Vec3::Y);
     } else {
         let tilt = Quat::from_rotation_x(cfg.camera.uptilt.to_radians());
-        let rot = q.rot * tilt;
+        let mut rot = q.rot * tilt;
         t.translation = q.pos + q.rot * Vec3::from(cfg.quad.camera_offset);
+        if cfg.video.gopro() && (cfg.gopro.stabilize || cfg.gopro.horizon_lock) {
+            rot = stabilized(&cfg.gopro, rot, time.delta_secs(), &mut smooth);
+        } else {
+            *smooth = None;
+        }
         t.rotation = rot;
     }
+}
+
+/// GoPro HyperSmooth: the camera follows the quad's attitude through a low-pass filter (shake and
+/// twitches gone, deliberate moves kept), never lagging more than ~20 degrees; horizon lock
+/// takes the roll out entirely.
+fn stabilized(g: &crate::config::GoproConfig, target: Quat, dt: f32, smooth: &mut Option<Quat>) -> Quat {
+    let mut rot = target;
+    if g.stabilize {
+        let s = smooth.get_or_insert(target);
+        let k = 1.0 - (-dt / 0.12).exp();
+        let mut next = s.slerp(target, k);
+        let lag = next.angle_between(target);
+        let max = 20f32.to_radians();
+        if lag > max {
+            next = target.slerp(next, max / lag);
+        }
+        *s = next;
+        rot = next;
+    }
+    if g.horizon_lock {
+        let fwd = rot * Vec3::NEG_Z;
+        if fwd.y.abs() < 0.995 {
+            rot = Transform::default().looking_to(fwd, Vec3::Y).rotation;
+        }
+    }
+    rot
 }
 
 fn update_calibration(

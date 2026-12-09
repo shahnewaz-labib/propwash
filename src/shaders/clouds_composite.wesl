@@ -30,11 +30,12 @@ fn dist_at(pix: vec2<i32>) -> f32 {
 fn main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let pix = vec2<i32>(floor(in.position.xy));
     let d0 = dist_at(pix);
-    // half texel i was marched at full pixel 2i: position of this pixel in half texel space
-    let hp = (vec2<f32>(pix)) * 0.5;
+    // cloud texel i was marched at full pixel div*i (div = 2 at half resolution, 1 at full)
+    let hsize = vec2<i32>(textureDimensions(half_t));
+    let div = round(view.viewport.z / f32(hsize.x));
+    let hp = vec2<f32>(pix) / div;
     let i0 = vec2<i32>(floor(hp));
     let f = hp - vec2<f32>(i0);
-    let hsize = vec2<i32>(textureDimensions(half_t));
     var acc = vec4<f32>(0.0);
     var wsum = 0.0;
     var best = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -44,7 +45,7 @@ fn main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             let o = vec2<i32>(i, j);
             let h = clamp(i0 + o, vec2<i32>(0), hsize - 1);
             let v = textureLoad(half_t, h, 0);
-            let d = dist_at(h * 2);
+            let d = dist_at(h * i32(div));
             let err = abs(log(d) - log(d0));
             let bw = select(1.0 - f.x, f.x, i == 1) * select(1.0 - f.y, f.y, j == 1);
             let w = (bw + 1e-3) / (1e-3 + err * err * 400.0);

@@ -92,6 +92,12 @@ Other keys:
     DJI O4 / Walksnail feed: a clean 16:9 HD picture with Betaflight's 53×20 HD OSD canvas.
     It stays perfect until the link gets weak, then the bitrate drops (softer picture), blocks
     appear, the picture stutters, and it freezes on the last frame when the link is lost.
+  - **GoPro mode** (`system = "gopro"`, or *Video* in the main menu) is the footage an action
+    camera on the quad would record: no OSD, no radio link troubles, the GoPro Wide (or Linear)
+    lens, HyperSmooth-like stabilisation (optionally horizon lock), a 180° shutter's motion
+    blur, and everything rendered at its best: supersampled with MSAA, terrain, trees and towns
+    in full detail further out, a big shadow map reaching twice as far, clouds marched at full
+    resolution. It's heavy; every knob is in `[gopro]` (see below) to turn down.
 - **Betaflight OSD:**
   - Drawn like a MAX7456 chip: a 30×16 grid of glyphs from the official Betaflight font,
     composited into the video so it tears along with the picture.
@@ -138,7 +144,8 @@ in a later version, they get merged into your existing file automatically.
 | `[rates]` | `kind = "actual"` (center/max/expo) or `"betaflight"` (rc_rate/super_rate/expo); throttle mid, expo and limit |
 | `[angle]` | Tilt limit, levelling strength, start in angle mode |
 | `[camera]` | Uptilt and horizontal FOV |
-| `[video]` | `system` (`"analog"` or `"digital"`), render resolution, analog effects, fisheye, grain, VTX power, wall loss, `present_mode` (vsync by default, immediate, or mailbox: lower latency but it judders on some drivers), `fps_cap` |
+| `[video]` | `system` (`"analog"`, `"digital"` or `"gopro"`), render resolution, analog effects, fisheye, grain, VTX power, wall loss, `present_mode` (vsync by default, immediate, or mailbox: lower latency but it judders on some drivers), `fps_cap` |
+| `[gopro]` | GoPro mode quality: `render_scale` (1.5 × the window's pixels), `fov` (118) and `lens` (`"wide"`/`"linear"`), `stabilize`, `horizon_lock`, `motion_blur`, `msaa` (4), `detail` (1.6: how far full terrain/tree detail reaches), `shadow_map` (8192) and `shadow_distance` (2 × the map's), `clouds_full_res` and `cloud_steps` (320), `osd` (off) |
 | `[sound]` | On/off (`enabled`, default off) and volume |
 | `[osd]` | Craft name, element positions on BF's 30×16 grid (spread over the 53×20 HD grid in digital mode), horizon, sidebars, crosshairs, stats, voltage warnings |
 
@@ -211,7 +218,38 @@ add `via` points to a gate (see the map format).
 | `src/hud.rs` | FPV / line-of-sight camera, calibration screen |
 | `src/config.rs` | Settings and the Betaflight rate formulas |
 
-Performance check: run with `FPV_FPS=1` to log frame time and FPS once a second.
+| `src/clouds.rs` + `src/shaders/clouds*.wesl` | Volumetric clouds: weather map, ray march, temporal resolve, cloud shadows |
+| `src/hills.rs` / `src/hills_render.rs` | Hills and plateau terrain: landform, erosion, rivers, roads, towns, resort, streaming |
+| `src/quality.rs` | Render quality (what GoPro mode turns up) |
+| `src/bench.rs` | `--bench` performance benchmark and regression check |
+
+## Benchmark
+
+`scripts/bench.sh` flies every map along a fixed path through the real FPV pipeline (video
+effects, OSD, clouds, terrain streaming) with vsync off at a fixed picture size, and records
+every frame's time: average, median, 95th/99th percentile, worst, and the share of frames
+slower than 60 and 30 fps. Race maps fly their gate course; outdoor maps fly a figure of eight
+from the launch up to a kilometre above the ground. Each map is measured twice and the best
+run kept (background load only makes things slower).
+
+```sh
+scripts/bench.sh --save                 # measure and keep it as the baseline
+scripts/bench.sh                        # after a change: compare with the baseline
+VIDEO=gopro scripts/bench.sh            # GoPro (or analog) instead of digital
+scripts/bench.sh --maps maps/cumulus.toml,maps/kobuleti.toml --tolerance 5
+```
+
+It exits with code 2 if a map got slower than the baseline (median or 95th percentile more
+than 10% slower, 99th more than 15%, beyond a little noise) or is unplayable (95th percentile
+frame over 25 ms; `--max-p95` changes that). Results go to `bench/latest-<video>.toml`, next to
+the baseline `bench/baseline-<video>.toml`. The benchmark uses the built-in default settings
+(with the Dolphin), not your `fpv-sim.toml`, so runs stay comparable; `--user-config` measures
+your own setup. Baselines belong to one machine: the report notes the GPU and resolution, and
+warns when they differ. Directly: `fpv-sim --bench out.toml [--maps ...] [--seconds 25]
+[--repeat 2] [--video digital] [--size 1920x1080] [--baseline base.toml]`.
+
+For a quick look while flying, `FPV_FPS=1` logs frame time and FPS once a second (F3 shows it
+on screen).
 
 The OSD font (`assets/betaflight.mcm`) comes from
 [betaflight-configurator](https://github.com/betaflight/betaflight-configurator) (GPL-3.0).

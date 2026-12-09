@@ -22,10 +22,25 @@ const MAX_LEVEL: u8 = 9;
 const CELLS: usize = 64;
 /// Split a chunk when the camera is closer than this many chunk sizes.
 const SPLIT: f32 = 1.7;
+
+/// Quadtree split distance, scaled by the render quality's detail.
+fn split() -> f32 {
+    SPLIT * crate::quality::detail()
+}
 /// Trees: cell size (one tree candidate per cell; must match land.wesl), tile size, range.
 pub const TREE_CELL: f32 = 8.0;
 const TREE_TILE: f32 = 256.0;
 pub const TREE_RANGE: f32 = 850.0;
+
+/// 3D trees reach this far (m), with the render quality.
+pub fn tree_range() -> f32 {
+    TREE_RANGE * crate::quality::detail()
+}
+
+/// Detailed trees nearer than this.
+fn tree_near() -> f32 {
+    TREE_NEAR * crate::quality::detail()
+}
 
 // ---------------------------------------------------------------------------
 // Land material
@@ -187,7 +202,7 @@ fn wants_split(k: Key, center: Vec2, eye: Eye) -> bool {
     let lo = k.min(center);
     let hi = lo + Vec2::splat(k.size());
     let d = (eye.pos.clamp(lo, hi) - eye.pos).length();
-    (d * d + eye.agl * eye.agl).sqrt() < k.size() * SPLIT
+    (d * d + eye.agl * eye.agl).sqrt() < k.size() * split()
 }
 
 fn chunk_mesh(h: &Hills, k: Key, center: Vec2) -> (Mesh, f32) {
@@ -354,7 +369,7 @@ pub fn spawn_hills(
         extension: LandExt {
             params: LandParams {
                 rect: Vec4::new(origin.x, origin.y, size, h.def.seed as f32),
-                trees: Vec4::new(TREE_RANGE, TREE_CELL, if h.def.landform == "plateau" { h.def.plateau_height as f32 } else { 0.0 }, h.def.snow_line as f32),
+                trees: Vec4::new(tree_range(), TREE_CELL, if h.def.landform == "plateau" { h.def.plateau_height as f32 } else { 0.0 }, h.def.snow_line as f32),
                 misc: Vec4::new((h.def.conifers.clamp(0, 100) * 256 / 100) as f32, h.def.dry as f32 / 100.0, 0.0, 0.0),
             },
             cover_a: images.add(cover_image(h.cover.res, &h.cover.a)),
@@ -405,13 +420,13 @@ pub fn spawn_hills(
             .chunks(tiles.len().div_ceil(threads).max(1))
             .map(|part| {
                 let h = &h;
-                scope.spawn(move || part.iter().map(|&t| (t, tree_tile_mesh(h, t, tile_dist(t, spawn_eye.pos) < TREE_NEAR))).collect::<Vec<_>>())
+                scope.spawn(move || part.iter().map(|&t| (t, tree_tile_mesh(h, t, tile_dist(t, spawn_eye.pos) < tree_near()))).collect::<Vec<_>>())
             })
             .collect();
         handles.into_iter().flat_map(|t| t.join().unwrap()).collect()
     });
     for (t, m) in tree_built {
-        let hi = tile_dist(t, spawn_eye.pos) < TREE_NEAR;
+        let hi = tile_dist(t, spawn_eye.pos) < tree_near();
         let e = spawn_tree_tile(commands, meshes, &stream.tree_mat, t, m, hi);
         stream.trees.insert(t, (e, hi));
     }
@@ -552,7 +567,7 @@ pub fn stream(
         let ent = spawn_tree_tile(&mut commands, &mut meshes, &s.tree_mat, t, m, hi);
         s.trees.insert(t, (ent, hi));
     }
-    let gone: Vec<(i32, i32)> = s.trees.keys().copied().filter(|t| !want.contains(t) && tile_dist(*t, e.pos) > TREE_RANGE + TREE_TILE * 1.5).collect();
+    let gone: Vec<(i32, i32)> = s.trees.keys().copied().filter(|t| !want.contains(t) && tile_dist(*t, e.pos) > tree_range() + TREE_TILE * 1.5).collect();
     for t in gone {
         if let Some((ent, _)) = s.trees.remove(&t) {
             commands.entity(ent).despawn();
@@ -567,8 +582,8 @@ pub fn stream(
         let d = tile_dist(t, e.pos);
         // hysteresis so tiles at the boundary don't flip back and forth
         let hi = match s.trees.get(&t) {
-            Some(&(_, was)) => if was { d < TREE_NEAR + 60.0 } else { d < TREE_NEAR - 60.0 },
-            None => d < TREE_NEAR,
+            Some(&(_, was)) => if was { d < tree_near() + 60.0 } else { d < tree_near() - 60.0 },
+            None => d < tree_near(),
         };
         if s.trees.get(&t).is_some_and(|&(_, h)| h == hi) || s.tree_pending.contains_key(&t) {
             continue;
@@ -588,12 +603,12 @@ fn tile_dist(t: (i32, i32), p: Vec2) -> f32 {
 }
 
 fn tree_tiles_near(p: Vec2) -> Vec<(i32, i32)> {
-    let r = ((TREE_RANGE + TREE_TILE) / TREE_TILE).ceil() as i32;
+    let r = ((tree_range() + TREE_TILE) / TREE_TILE).ceil() as i32;
     let (ci, cj) = ((p.x / TREE_TILE).floor() as i32, (p.y / TREE_TILE).floor() as i32);
     let mut out = Vec::new();
     for j in cj - r..=cj + r {
         for i in ci - r..=ci + r {
-            if tile_dist((i, j), p) < TREE_RANGE + TREE_TILE * 0.71 {
+            if tile_dist((i, j), p) < tree_range() + TREE_TILE * 0.71 {
                 out.push((i, j));
             }
         }

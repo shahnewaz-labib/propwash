@@ -40,7 +40,8 @@ fn main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
     }
     // where this texel's clouds were on screen last frame
-    let fpix = vec2<f32>(hp) * 2.0;
+    let div = round(view.viewport.z / f32(size.x));
+    let fpix = vec2<f32>(hp) * div;
     let uv = (fpix + 0.5) / view.viewport.zw;
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let vn = view.view_from_clip * vec4<f32>(ndc, 1.0, 1.0);
@@ -56,7 +57,7 @@ fn main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     // half texel j sits at full pixel 2j: to the history's sampling coordinates
     let hsize = vec2<f32>(size);
-    let hc = (puv * view.viewport.zw - 0.5) * 0.5;
+    let hc = (puv * view.viewport.zw - 0.5) / div;
     let hist = textureSampleLevel(hist_t, lin_s, (hc + 0.5) / hsize, 0.0);
     let clamped = clamp(hist, mn, mx);
     return mix(clamped, cur, rs.params.y);

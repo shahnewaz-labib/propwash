@@ -656,7 +656,7 @@ impl Plugin for TerrainPlugin {
         app.add_plugins(MaterialPlugin::<WaterMaterial>::default())
             .add_plugins(MaterialPlugin::<crate::hills_render::LandMaterial>::default())
             .init_resource::<Outdoor>()
-            .add_systems(Update, (spawn_outdoor, apply_sky_to_cameras, swell, crate::hills_render::stream.after(spawn_outdoor)));
+            .add_systems(Update, (spawn_outdoor, apply_sky_to_cameras, swell, sun_quality, crate::hills_render::stream.after(spawn_outdoor)));
     }
 }
 
@@ -672,6 +672,7 @@ fn spawn_outdoor(
     mut land_mats: ResMut<Assets<crate::hills_render::LandMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut media: ResMut<Assets<ScatteringMedium>>,
+    quality: Res<crate::quality::Quality>,
 ) {
     if *built == Some(outdoor.generation) {
         return;
@@ -691,7 +692,7 @@ fn spawn_outdoor(
             }
         }
         commands.spawn((TerrainEntity, Atmosphere::earth(media.add(medium))));
-        commands.insert_resource(DirectionalLightShadowMap { size: 4096 });
+        commands.insert_resource(DirectionalLightShadowMap { size: quality.shadow_map as usize });
     }
     let Some(t) = outdoor.terrain.clone() else { return };
     if let Some(h) = t.hills.clone() {
@@ -789,13 +790,34 @@ fn swell(time: Res<Time>, outdoor: Res<Outdoor>, mut q: Query<&mut Transform, Wi
 }
 
 /// The sun for real-time lit maps: shadows in cascades tuned for a whoop's eye view.
-/// The map's sun (the directional light the clouds shadow).
+/// The map's sun (the directional light the clouds shadow), with its shadow cascades' reach at
+/// normal quality (first cascade, last).
 #[derive(Component)]
-pub struct Sun;
+pub struct Sun(pub f32, pub f32);
+
+/// Shadow reach and map size follow the render quality.
+pub fn sun_quality(quality: Res<crate::quality::Quality>, mut map: ResMut<DirectionalLightShadowMap>, mut sun: Query<(Ref<Sun>, &mut bevy::light::CascadeShadowConfig)>) {
+    let changed = quality.is_changed();
+    if changed && map.size != quality.shadow_map as usize && map.size > 1024 {
+        map.size = quality.shadow_map as usize;
+    }
+    for (s, mut c) in &mut sun {
+        if changed || s.is_added() {
+            *c = CascadeShadowConfigBuilder {
+                num_cascades: 4,
+                minimum_distance: 0.05,
+                first_cascade_far_bound: s.0 * quality.shadow_distance.sqrt(),
+                maximum_distance: s.1 * quality.shadow_distance,
+                overlap_proportion: 0.25,
+            }
+            .build();
+        }
+    }
+}
 
 pub fn sun_bundle(dir: Vec3, illuminance: f32, color: Color, first_cascade: f32, shadow_distance: f32) -> impl Bundle {
     (
-        Sun,
+        Sun(first_cascade, shadow_distance),
         DirectionalLight { illuminance, color, shadow_maps_enabled: true, shadow_depth_bias: 0.05, shadow_normal_bias: 2.0, ..default() },
         CascadeShadowConfigBuilder {
             num_cascades: 4,

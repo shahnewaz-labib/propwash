@@ -24,6 +24,60 @@ pub struct Config {
     pub sound: SoundConfig,
     pub osd: OsdConfig,
     pub input: InputConfig,
+    /// GoPro mode (`video.system = "gopro"`): what the onboard action camera records.
+    pub gopro: GoproConfig,
+}
+
+/// GoPro mode: the footage an action camera on the quad records, everything rendered at its
+/// best. Clean (no OSD, no radio link troubles), stabilised like HyperSmooth, high resolution,
+/// full detail. Heavy: turn things down here if it doesn't keep up.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct GoproConfig {
+    /// Render at this multiple of the window's pixels (up to ~16 MP).
+    pub render_scale: f32,
+    /// Horizontal field of view (GoPro Wide ~118, Linear ~92).
+    pub fov: f32,
+    /// "wide" (barrel distortion like the GoPro Wide lens) or "linear" (straight lines).
+    pub lens: String,
+    /// Smooth out shake and twitches like HyperSmooth.
+    pub stabilize: bool,
+    /// Keep the horizon level whatever the quad does.
+    pub horizon_lock: bool,
+    /// Motion blur from a 180 degree shutter.
+    pub motion_blur: bool,
+    /// MSAA samples (1, 2, 4).
+    pub msaa: u32,
+    /// Terrain, tree and town detail: how far out the full detail reaches (1 = normal).
+    pub detail: f32,
+    /// Sun shadow map size, and how far the shadows reach (multiple of the map's).
+    pub shadow_map: u32,
+    pub shadow_distance: f32,
+    /// Clouds marched at full resolution (instead of half), with this many steps.
+    pub clouds_full_res: bool,
+    pub cloud_steps: u32,
+    /// Show the OSD anyway.
+    pub osd: bool,
+}
+
+impl Default for GoproConfig {
+    fn default() -> Self {
+        Self {
+            render_scale: 1.5,
+            fov: 118.0,
+            lens: "wide".into(),
+            stabilize: true,
+            horizon_lock: false,
+            motion_blur: true,
+            msaa: 4,
+            detail: 1.6,
+            shadow_map: 8192,
+            shadow_distance: 2.0,
+            clouds_full_res: true,
+            cloud_steps: 320,
+            osd: false,
+        }
+    }
 }
 
 /// Physical model. Defaults approximate a Meteor75 Pro on a 1S 300mAh pack.
@@ -281,8 +335,9 @@ impl Default for CameraConfig {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct VideoConfig {
-    /// "analog" (4:3, MAX7456 OSD, snow when the signal fades) or "digital" (16:9 HD like a DJI
-    /// O4 / Walksnail: clean picture, HD OSD, stutter, blocks and freezes when the signal fades).
+    /// "analog" (4:3, MAX7456 OSD, snow when the signal fades), "digital" (16:9 HD like a DJI
+    /// O4 / Walksnail: clean picture, HD OSD, stutter, blocks and freezes when the signal fades)
+    /// or "gopro" (the onboard action camera's footage at the highest quality, see [gopro]).
     pub system: String,
     /// Internal render resolution for analog (4:3). Analog video is ~720x576, so this is plenty.
     /// Digital renders 16:9 at the same height.
@@ -313,8 +368,14 @@ pub struct VideoConfig {
 }
 
 impl VideoConfig {
+    /// The HD (16:9) picture: digital FPV or the GoPro.
     pub fn digital(&self) -> bool {
-        self.system == "digital"
+        self.system == "digital" || self.system == "gopro"
+    }
+
+    /// The onboard action camera's recording (see `GoproConfig`).
+    pub fn gopro(&self) -> bool {
+        self.system == "gopro"
     }
 
     /// Picture aspect ratio: 4:3 analog, 16:9 digital.
@@ -514,6 +575,7 @@ impl Default for Config {
             sound: SoundConfig::default(),
             osd: OsdConfig::default(),
             input: InputConfig::default(),
+            gopro: GoproConfig::default(),
         }
     }
 }

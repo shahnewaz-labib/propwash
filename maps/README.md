@@ -8,6 +8,7 @@
 | `office.toml` | Open-plan office: two under-desk runs in a line, columns, a meeting room door and interior window |
 | `warehouse.toml` | 30 × 20 m bando: racking with open bays, mezzanine with open stairs, scaffold tower, containers |
 | `backyard.toml` | Outdoor, with sun and sky: trampoline, swing set, a shed to fly through, trees |
+| `freestyle.toml` | Freestyle Spot: a three-storey bando with window gaps and a hole up through the floors, power-loop goalposts, a 28 m lattice tower to dive through, a container gap, a tunnel, a walkway and a skatepark |
 | `coast.toml` | Ocean shore: a bay with a pier, sea stacks and dunes, mountains behind; terrain, ocean and a physically based sky |
 | `hills.toml` | Black Sea Hills: 20 km of coast for the plane: pebble beach and town, forested foothills with villages and tea terraces, river valleys, a motorway on viaducts, hazy mountains |
 | `kobuleti.toml` | Kobuleti Beach: a long straight pebble beach and a calm sea; a resort sea front (stepped seawall, promenade with stone pines and a cycle lane, hotel towers, cranes), a river mouth with an excavator, cirrus overhead |

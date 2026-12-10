@@ -70,7 +70,8 @@ menu). Handy ones:
 ## Maps
 
 House, Kids' Room, Garage, Office and Bando Warehouse are indoor whoop tracks. Backyard and
-Ocean Shore are small outdoor maps. Black Sea Hills, Kobuleti Beach, Cumulus Hills and
+Ocean Shore are small outdoor maps, and Freestyle Spot is a bando, a tower dive, power-loop
+goalposts and gaps for 3" to 5" quads. Black Sea Hills, Kobuleti Beach, Cumulus Hills and
 Javakheti Sunset are kilometres of terrain and clouds for the plane.
 
 Maps are TOML files in `maps/` and rebuild live when you save one. The format is documented in

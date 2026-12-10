@@ -72,7 +72,15 @@ fn start(
     // drop the previous map (a map switch in flight)
     crate::world::unload(&mut commands, &old);
     let path = cfg.map.clone();
-    let task = std::thread::Builder::new().name("map loader".into()).spawn(move || crate::world::load_map(&path)).expect("spawn the map loader");
+    let tod = cfg.time_of_day.clone();
+    let task = std::thread::Builder::new()
+        .name("map loader".into())
+        .spawn(move || {
+            let mut map = crate::world::load_map(&path);
+            crate::daylight::apply(&mut map, &tod);
+            map
+        })
+        .expect("spawn the map loader");
     commands.insert_resource(Load { stage: Some(Stage::Parsing(task)), frames: 0, started: time.elapsed_secs() });
 
     let drone = crate::drones::all().into_iter().find(|d| d.id == cfg.drone).map_or(cfg.drone.clone(), |d| d.short.to_string());

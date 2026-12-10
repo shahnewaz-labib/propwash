@@ -57,6 +57,9 @@ menu). Handy ones:
 - `infinite_battery = true`: the pack never runs down (it still sags on a punch).
 - `wind = false`: dead-calm air, with no wind, gusts or thermals.
 - `crash_damage = true`: hard hits chip or break props (ducts take more).
+- `time_of_day`: `"map"`, `"morning"`, `"noon"`, `"evening"` or `"night"` (a faint moon outside,
+  the lamps off inside). `headlight = "auto"` (on at night), `leds` and `led_color` light the
+  quad.
 - `race_laps = 3`: on maps with gates, arm on the launch for a 3-2-1-GO race. Split times
   against your best lap show at every gate; records go to `records/`. 0 = just practice.
 - `[rates]`, `[angle]`, `[camera]`: rates, tilt limit, uptilt and FOV.

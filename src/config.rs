@@ -16,6 +16,13 @@ pub struct Config {
     pub ghost: bool,
     /// The pack never runs down: voltage still sags under load but always recovers to full.
     pub infinite_battery: bool,
+    /// "map" (as the map has it), "morning", "noon", "evening" or "night".
+    pub time_of_day: String,
+    /// The quad's headlight: "auto" (on at night), "on" or "off".
+    pub headlight: String,
+    /// LEDs under the quad, and their colour.
+    pub leds: bool,
+    pub led_color: [f32; 3],
     /// Laps in a race on maps with gates (arm on the launch for the countdown); 0 = just practice.
     pub race_laps: u32,
     /// Hard crashes chip and break props (R for a fresh quad).
@@ -594,6 +601,10 @@ impl Default for Config {
             infinite_battery: false,
             crash_damage: false,
             race_laps: 3,
+            time_of_day: "map".into(),
+            headlight: "auto".into(),
+            leds: true,
+            led_color: [0.1, 0.8, 1.0],
             wind: true,
             dvr_dir: "~/Videos/fpv/sim".into(),
             quad: QuadConfig::default(),

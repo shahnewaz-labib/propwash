@@ -112,6 +112,9 @@ fn items() -> Vec<Item> {
         Item { label: "Motor sound", get: |c| if c.sound.enabled { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.sound.enabled = !c.sound.enabled },
         Item { label: "Volume", get: |c| format!("{:.0}%", c.sound.volume * 100.0), adjust: |c, d| step(&mut c.sound.volume, d, 0.05, 0.0, 1.0) },
         Item { label: "Infinite battery", get: |c| if c.infinite_battery { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.infinite_battery = !c.infinite_battery },
+        Item { label: "Time of day (reloads)", get: |c| c.time_of_day.clone(), adjust: |c, d| c.time_of_day = cycle(&c.time_of_day, &crate::daylight::TIMES.map(String::from), d) },
+        Item { label: "Headlight", get: |c| c.headlight.clone(), adjust: |c, d| c.headlight = cycle(&c.headlight, &["auto".to_string(), "on".into(), "off".into()], d) },
+        Item { label: "LEDs", get: |c| if c.leds { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.leds = !c.leds },
         Item { label: "Race laps", get: |c| if c.race_laps == 0 { "practice".into() } else { c.race_laps.to_string() }, adjust: |c, d| c.race_laps = cycle(&c.race_laps, &[0, 1, 2, 3, 5, 10], d) },
         Item { label: "Crash damage", get: |c| if c.crash_damage { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.crash_damage = !c.crash_damage },
         Item { label: "Wind and thermals", get: |c| if c.wind { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.wind = !c.wind },
@@ -282,7 +285,8 @@ fn apply_changes(
     // The map file was edited: rebuild it (keep the current map if the edit has an error).
     if std::mem::take(&mut watch.map_changed) && flying {
         match parse_map_file(&cfg.map) {
-            Ok(map) => {
+            Ok(mut map) => {
+                crate::daylight::apply(&mut map, &cfg.time_of_day);
                 for e in &map_entities {
                     commands.entity(e).despawn();
                 }
@@ -299,7 +303,7 @@ fn apply_changes(
     if !cfg.is_changed() {
         return;
     }
-    if prev.map != cfg.map && flying {
+    if (prev.map != cfg.map || prev.time_of_day != cfg.time_of_day) && flying {
         // another map: through the loading screen
         next_state.set(crate::menu::AppState::Loading);
     }

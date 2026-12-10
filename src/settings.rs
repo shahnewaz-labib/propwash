@@ -112,6 +112,7 @@ fn items() -> Vec<Item> {
         Item { label: "Motor sound", get: |c| if c.sound.enabled { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.sound.enabled = !c.sound.enabled },
         Item { label: "Volume", get: |c| format!("{:.0}%", c.sound.volume * 100.0), adjust: |c, d| step(&mut c.sound.volume, d, 0.05, 0.0, 1.0) },
         Item { label: "Infinite battery", get: |c| if c.infinite_battery { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.infinite_battery = !c.infinite_battery },
+        Item { label: "Crash damage", get: |c| if c.crash_damage { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.crash_damage = !c.crash_damage },
         Item { label: "Wind and thermals", get: |c| if c.wind { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.wind = !c.wind },
         Item { label: "Ghost of best lap", get: |c| if c.ghost { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.ghost = !c.ghost },
     ]

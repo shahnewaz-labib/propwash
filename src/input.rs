@@ -19,7 +19,10 @@ pub struct Sticks {
     pub angle_mode: bool,
     /// Turtle mode / crash flip switch.
     pub turtle_switch: bool,
+    /// Back to the launch (R, or holding the radio's reset button).
     pub reset: bool,
+    /// Back to where you were a couple of seconds ago (Backspace, or a tap of the reset button).
+    pub respawn: bool,
     pub source: InputSource,
 }
 
@@ -39,7 +42,12 @@ pub struct KeyboardState {
     pub angle_mode: Option<bool>,
     pub turtle: bool,
     last_arm_button: bool,
+    /// How long the radio's reset button has been held (None = released, or already acted on).
+    reset_held: Option<f32>,
 }
+
+/// The radio's reset button: a tap respawns a moment back, holding it resets to the launch.
+const RESET_HOLD: f32 = 0.6;
 
 pub struct InputPlugin;
 
@@ -97,6 +105,7 @@ fn read_input(
     let menu_open = menu.is_some_and(|m| m.0);
     let ic = &cfg.input;
     let reset_key = keys.just_pressed(KeyCode::KeyR) && !menu_open;
+    let respawn_key = keys.just_pressed(KeyCode::Backspace) && !menu_open;
     // planes start self-levelling on the keyboard (ACRO on arrow keys is a handful)
     let mut key_angle = kb.angle_mode.unwrap_or(cfg.angle.start_in_angle || cfg.quad.wing.is_some());
     if keys.just_pressed(KeyCode::KeyM) {
@@ -138,7 +147,21 @@ fn read_input(
             Some(axis) => pad.axis(&axis_name(&axis)).unwrap_or(0.0) > 0.5,
             None => key_turtle,
         };
-        let reset_btn = pad.just_pressed_code(ic.reset_button);
+        let (mut reset_btn, mut respawn_btn) = (false, false);
+        if pad.pressed_code(ic.reset_button) {
+            if pad.just_pressed_code(ic.reset_button) {
+                kb.reset_held = Some(0.0);
+            }
+            if let Some(h) = kb.reset_held.as_mut() {
+                *h += time.delta_secs();
+                if *h >= RESET_HOLD {
+                    reset_btn = true;
+                    kb.reset_held = None;
+                }
+            }
+        } else if kb.reset_held.take().is_some() {
+            respawn_btn = true;
+        }
 
         *sticks = Sticks {
             throttle: (t + 1.0) * 0.5,
@@ -149,6 +172,7 @@ fn read_input(
             angle_mode,
             turtle_switch,
             reset: reset_key || reset_btn,
+            respawn: respawn_key || respawn_btn,
             source: InputSource::Radio,
         };
         return;
@@ -175,6 +199,7 @@ fn read_input(
         angle_mode: key_angle,
         turtle_switch: key_turtle,
         reset: reset_key,
+        respawn: respawn_key,
         source: InputSource::Keyboard,
     };
 }

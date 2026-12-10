@@ -172,7 +172,7 @@ pub fn step(q: &mut QuadState, cfg: &Config, w: &WingConfig, sticks: &Sticks, co
     let ocv = 3.15 + 1.05 * soc - knee;
     q.voltage = (ocv - current * qc.internal_resistance / qc.cells.max(1) as f32).max(2.8);
     let volt_scale = (q.voltage / 4.0).powi(2);
-    let thrust = w.static_thrust * volt_scale * (n * n - n * u.max(0.0) / w.pitch_speed).max(-0.02);
+    let thrust = crate::quad::prop_efficiency(q.props[0]) * w.static_thrust * volt_scale * (n * n - n * u.max(0.0) / w.pitch_speed).max(-0.02);
 
     // Hand launch: held still until armed with throttle up, then thrown.
     if q.held {
@@ -254,6 +254,11 @@ pub fn step(q: &mut QuadState, cfg: &Config, w: &WingConfig, sticks: &Sticks, co
         q.crashes += 1;
         q.last_impact = hit_speed;
         q.omega += Vec3::new(hit_speed * 0.4, hit_speed * 0.3, -hit_speed * 0.5);
+        // the pusher prop hits the ground in a hard crash
+        if cfg.crash_damage && hit_speed > 9.0 {
+            let p = (q.props[0] - (hit_speed - 9.0) / 6.0).max(0.0);
+            q.props = [p; 4];
+        }
     }
     if q.armed {
         q.flight_time += dt;

@@ -20,7 +20,8 @@ cargo run --release -- --tour out.mp4 --map maps/garage.toml   # render a fly-th
 | Arm | `arm_axis` | Space |
 | Angle / acro | `mode_axis` | M |
 | Turtle | `turtle_axis` | T |
-| Reset | `reset_button` | R |
+| Back to launch | hold `reset_button` | R |
+| Respawn a moment back | tap `reset_button` | Backspace |
 
 Esc/Tab: settings (pauses) · C: line-of-sight view · N: sound · F1: radio setup · F3: FPS ·
 F9: DVR · Ctrl+Q: quit.
@@ -48,6 +49,7 @@ menu). Handy ones:
 
 - `infinite_battery = true`: the pack never runs down (it still sags on a punch).
 - `wind = false`: dead-calm air, with no wind, gusts or thermals.
+- `crash_damage = true`: hard hits chip or break props (ducts take more).
 - `[rates]`, `[angle]`, `[camera]`: rates, tilt limit, uptilt and FOV.
 - `[video] system`: `"analog"`, `"digital"` or `"gopro"`. GoPro quality knobs are in `[gopro]`.
 - `[quad]`: the physics. Picking a drone in the menu loads its preset.

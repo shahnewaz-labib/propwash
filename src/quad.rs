@@ -45,6 +45,9 @@ pub struct QuadState {
     pub flight_time: f32,
     pub last_impact: f32,
     pub crashes: u32,
+    /// Prop condition 0..1 per motor (crash damage): chipped props lose thrust and shake, under
+    /// 0.3 one is broken and gives nothing.
+    pub props: [f32; 4],
     /// Current propwash intensity 0..1 (for the OSD / debugging).
     pub propwash: f32,
     /// Band-pass filter state per body axis (low, band) shaping the wash turbulence.
@@ -100,6 +103,7 @@ impl Default for QuadState {
             flight_time: 0.0,
             last_impact: 0.0,
             crashes: 0,
+            props: [1.0; 4],
             propwash: 0.0,
             wash_filter: [[0.0; 2]; 3],
             rng: 0x9E37_79B9,
@@ -124,6 +128,47 @@ pub struct RaceState {
     pub sim_time: f64,
 }
 
+/// Where the quad has been lately, for respawning a moment back (see `respawn_point`).
+#[derive(Resource, Default, Debug)]
+pub struct Trail {
+    /// (sim time, position, yaw, speed), a few a second while flying clear of everything.
+    points: std::collections::VecDeque<(f64, Vec3, f32, f32)>,
+    last_hit: f64,
+    next: f64,
+}
+
+const TRAIL_SECS: f64 = 20.0;
+
+impl Trail {
+    fn record(&mut self, now: f64, q: &QuadState) {
+        if q.last_impact > 0.0 {
+            self.last_hit = now;
+        }
+        if now < self.next {
+            return;
+        }
+        self.next = now + 0.25;
+        // only spots in clear air are worth coming back to
+        if q.armed && !q.held && !q.turtle && now - self.last_hit > 1.0 && q.vel.length() > 0.5 {
+            let (yaw, _, _) = q.rot.to_euler(EulerRot::YXZ);
+            self.points.push_back((now, q.pos, yaw, q.vel.length()));
+        }
+        while self.points.front().is_some_and(|p| now - p.0 > TRAIL_SECS) {
+            self.points.pop_front();
+        }
+    }
+
+    /// A spot about two seconds back, and at least a second before the last crash.
+    /// Pressing it again goes further back.
+    fn respawn_point(&mut self, now: f64) -> Option<(Vec3, f32, f32)> {
+        let before = (now - 2.0).min(if now - self.last_hit < 5.0 { self.last_hit - 1.0 } else { f64::MAX });
+        let &(t, pos, yaw, speed) = self.points.iter().rev().find(|p| p.0 <= before)?;
+        self.points.retain(|p| p.0 < t);
+        self.next = now + 1.0;
+        Some((pos, yaw, speed))
+    }
+}
+
 pub struct QuadPlugin;
 
 impl Plugin for QuadPlugin {
@@ -131,6 +176,7 @@ impl Plugin for QuadPlugin {
         app.insert_resource(Time::<Fixed>::from_hz(PHYSICS_HZ))
             .init_resource::<QuadState>()
             .init_resource::<RaceState>()
+            .init_resource::<Trail>()
             .add_systems(Update, spawn_quad)
             .add_systems(FixedUpdate, (step_physics, race_gates).chain().run_if(in_state(crate::menu::AppState::Flying)).run_if(not(resource_exists::<crate::bench::Bench>)))
             .add_systems(Update, (handle_reset, sync_transform, highlight_next_gate));
@@ -298,7 +344,7 @@ pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Collid
     let mut thrust = 0.0;
     let mut torque = Vec3::ZERO;
     for (i, m) in MOTORS.iter().enumerate() {
-        let t = direction * qc.max_thrust * 0.25 * q.motors[i].max(0.0).powf(qc.thrust_exponent) * scale;
+        let t = direction * qc.max_thrust * 0.25 * q.motors[i].max(0.0).powf(qc.thrust_exponent) * scale * prop_efficiency(q.props[i]);
         thrust += t;
         let (x, z) = (m.roll * qc.arm_length, -m.pitch * qc.arm_length);
         // r × F with F along body +Y: (-z·T, 0, x·T), plus the prop's reaction torque around yaw.
@@ -345,6 +391,13 @@ pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Collid
         q.omega += kick * dt;
     }
 
+    // A chipped prop is out of balance: a buzz the gyro sees and the PID can't quite cancel.
+    let shake: f32 = q.props.iter().zip(q.motors).map(|(h, m)| if *h < 0.3 { 0.0 } else { (1.0 - h) * m.max(0.0) }).sum();
+    if shake > 1e-3 && q.armed {
+        let k = Vec3::new(next_noise(&mut q.rng), next_noise(&mut q.rng) * 0.3, next_noise(&mut q.rng));
+        q.omega += k * shake * 900.0 * dt;
+    }
+
     // --- Orientation ---
     let w = q.omega;
     let angle = w.length() * dt;
@@ -357,12 +410,16 @@ pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Collid
     let mut hit_speed: f32 = 0.0;
     let mut on_ground = false;
     let contacts: Vec<(Vec3, f32)> = colliders.contacts(q.pos, qc.radius).collect();
+    let mut hit_normal = Vec3::Y;
     for (normal, depth) in contacts {
         q.pos += normal * depth;
         on_ground |= normal.y > 0.7;
         let vn = q.vel.dot(normal);
         if vn < 0.0 {
-            hit_speed = hit_speed.max(-vn);
+            if -vn > hit_speed {
+                hit_speed = -vn;
+                hit_normal = normal;
+            }
             let tangential = q.vel - normal * vn;
             // Bounce + friction; resting contact (slow) just stops.
             let bounce = if -vn > 0.4 { -vn * qc.restitution } else { 0.0 };
@@ -377,6 +434,9 @@ pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Collid
         q.crashes += 1;
         q.last_impact = hit_speed;
     }
+    if cfg.crash_damage {
+        damage_props(q, qc, hit_speed, hit_normal);
+    }
 
     // Resting disarmed on the floor: settle level-ish so you can re-arm.
     if !q.armed && on_ground && q.vel.length() < 0.05 {
@@ -388,6 +448,28 @@ pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Collid
 
     if q.armed {
         q.flight_time += dt;
+    }
+}
+
+/// Thrust a prop in this condition gives, as a share of a good one.
+pub fn prop_efficiency(health: f32) -> f32 {
+    if health < 0.3 { 0.0 } else { health.min(1.0) }
+}
+
+/// Crash damage: a hit faster than the airframe shrugs off (ducts take a lot more) chips the props
+/// on the side that hit, and all of them when it lands on its back. Gentle bumps do nothing.
+fn damage_props(q: &mut QuadState, qc: &crate::config::QuadConfig, hit_speed: f32, normal: Vec3) {
+    let safe = if qc.ducted { 7.0 } else { 4.0 };
+    if hit_speed <= safe {
+        return;
+    }
+    let hard = (hit_speed - safe) / safe;
+    let into = -normal;
+    let top = (q.rot * Vec3::Y).dot(into).max(0.0);
+    for (i, m) in MOTORS.iter().enumerate() {
+        let arm = (q.rot * Vec3::new(m.roll, 0.0, -m.pitch)).normalize();
+        let exposure = arm.dot(into).max(0.0) * 0.9 + top * 0.6;
+        q.props[i] = (q.props[i] - exposure * hard).max(0.0);
     }
 }
 
@@ -448,8 +530,12 @@ pub fn attitude(rot: Quat) -> (f32, f32) {
     ((-right.y).atan2(up.y), (-fwd.y).atan2(up.y))
 }
 
-fn race_gates(time: Res<Time>, course: Option<Res<Course>>, q: Res<QuadState>, mut race: ResMut<RaceState>) {
+fn race_gates(time: Res<Time>, course: Option<Res<Course>>, mut q: ResMut<QuadState>, mut race: ResMut<RaceState>, mut trail: ResMut<Trail>) {
     race.sim_time += time.delta_secs_f64();
+    trail.record(race.sim_time, &q);
+    if q.last_impact > 0.0 {
+        q.last_impact = 0.0;
+    }
     let Some(course) = course else { return };
     if course.gates.is_empty() {
         return;
@@ -478,9 +564,29 @@ fn handle_reset(
     mut q: ResMut<QuadState>,
     mut race: ResMut<RaceState>,
     mut kb: ResMut<KeyboardState>,
+    mut trail: ResMut<Trail>,
 ) {
-    // R, a new map, or falling off the edge of an outdoor map.
-    if sticks.reset || map.is_changed() || q.pos.y < -20.0 {
+    if map.is_changed() {
+        *trail = Trail::default();
+    }
+    // Backspace / a tap of the reset button: back a moment, in the air and still armed, with
+    // fresh props. The lap in progress no longer counts.
+    let point = if sticks.respawn && !map.is_changed() { trail.respawn_point(race.sim_time) } else { None };
+    if let Some((pos, yaw, speed)) = point {
+        let rot = Quat::from_rotation_y(yaw);
+        let plane = cfg.quad.wing.is_some();
+        // a plane comes back flying at its speed then (cruise at least), a quad hovering still
+        let vel = if plane { rot * Vec3::NEG_Z * speed.max(15.0) } else { Vec3::ZERO };
+        let keep = QuadState { crashes: q.crashes, mah_used: q.mah_used, flight_time: q.flight_time, ..default() };
+        *q = QuadState { pos, prev_pos: pos, rot, vel, armed: sticks.arm_switch, arm_blocked: !sticks.arm_switch, ..keep };
+        if plane {
+            q.airspeed = vel.length();
+        }
+        race.lap_start = None;
+        return;
+    }
+    // R, a new map, falling off the edge of an outdoor map, or nowhere to respawn yet.
+    if sticks.reset || sticks.respawn || map.is_changed() || q.pos.y < -20.0 {
         let crashes = if map.is_changed() { 0 } else { q.crashes };
         *q = QuadState { crashes, ..QuadState::at_spawn(&map, &cfg.quad) };
         race.next_gate = 0;
@@ -535,6 +641,60 @@ mod tests {
         sim(cfg, &mut q, s, 0.01);
         assert!(q.armed);
         q
+    }
+
+    /// Fly level into a wall at `speed` (m/s) and return the props afterwards.
+    fn hit_wall(cfg: &Config, speed: f32) -> [f32; 4] {
+        let wall = Colliders(vec![Solid::from_aabb(Vec3::new(-5.0, -5.0, -1.2), Vec3::new(5.0, 5.0, -1.0))], None);
+        let mut q = armed(cfg);
+        q.pos = Vec3::new(0.0, 1.0, 0.0);
+        q.vel = Vec3::new(0.0, 0.0, -speed);
+        let s = Sticks { arm_switch: true, angle_mode: true, throttle: 0.35, ..default() };
+        for _ in 0..(0.5 * PHYSICS_HZ) as usize {
+            step(&mut q, cfg, &s, &wall, &crate::air::Air::calm(), 1.0 / PHYSICS_HZ as f32);
+        }
+        q.props
+    }
+
+    #[test]
+    fn hard_crashes_break_props_when_damage_is_on() {
+        let mut cfg = Config::default(); // the whoop, ducted
+        assert_eq!(hit_wall(&cfg, 15.0), [1.0; 4], "damage is off by default");
+        cfg.crash_damage = true;
+        let bump = hit_wall(&cfg, 5.0);
+        let hard = hit_wall(&cfg, 15.0);
+        println!("whoop: 5 m/s {bump:.2?}, 15 m/s {hard:.2?}");
+        assert_eq!(bump, [1.0; 4], "ducts shrug off a bump");
+        // the front props took it, the rear ones are fine
+        assert!(hard[0] < 0.8 && hard[1] < 0.8 && hard[2] > 0.9 && hard[3] > 0.9);
+        let mut five = cfg.clone();
+        five.drone = "5inch".into();
+        crate::drones::ensure_consistent(&mut five);
+        let five = hit_wall(&five, 25.0);
+        println!("5 inch at 25 m/s {five:.2?}");
+        assert!(five[0] < 0.3 && five[1] < 0.3, "open props break");
+        // a broken prop gives no thrust, a chipped one some
+        assert_eq!(prop_efficiency(0.2), 0.0);
+        assert!(prop_efficiency(0.7) > 0.6);
+    }
+
+    #[test]
+    fn respawn_goes_back_before_the_crash_and_further_on_each_press() {
+        let mut trail = Trail::default();
+        let mut q = QuadState { armed: true, vel: Vec3::new(0.0, 0.0, -5.0), ..default() };
+        // fly along -z at 5 m/s for 10 s, crash at t = 10
+        for k in 0..=1000 {
+            let t = k as f64 * 0.01;
+            q.pos = Vec3::new(0.0, 2.0, -5.0 * t as f32);
+            q.last_impact = if k == 1000 { 6.0 } else { 0.0 };
+            trail.record(t, &q);
+        }
+        let (a, ..) = trail.respawn_point(10.5).unwrap();
+        let (b, ..) = trail.respawn_point(11.0).unwrap();
+        println!("respawn at z {:.1}, then {:.1}", a.z, b.z);
+        // at least a second before the crash at z = -50, and the next press is further back
+        assert!(a.z > -45.5 && a.z < -40.0);
+        assert!(b.z > a.z);
     }
 
     #[test]

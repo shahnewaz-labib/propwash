@@ -569,6 +569,10 @@ fn draw_osd(
             blink.then_some("LAND NOW")
         } else if q.armed && q.voltage < osd.warn_voltage {
             blink.then_some("LOW BATTERY")
+        } else if q.props.iter().any(|h| *h < 0.3) {
+            blink.then_some("PROP BROKEN")
+        } else if q.props.iter().any(|h| *h < 0.95) {
+            Some("PROP DAMAGE")
         } else if !q.armed && sticks.arm_switch && q.arm_refused_angle {
             blink.then_some("ANGLE")
         } else if !q.armed && sticks.arm_switch && (q.arm_blocked || sticks.throttle >= 0.05) {

@@ -47,6 +47,8 @@ struct MenuState {
     maps: Vec<(String, String, String)>, // (path, name, description)
     preview_built: Option<String>,
     nav_held: f32,
+    /// The training lesson picked.
+    lesson: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -59,10 +61,11 @@ enum Item {
     Motors,
     Map,
     Video,
+    Training,
     Settings,
     Quit,
 }
-const ITEMS: [Item; 9] = [Item::Fly, Item::Drone, Item::Frame, Item::Battery, Item::Motors, Item::Map, Item::Video, Item::Settings, Item::Quit];
+const ITEMS: [Item; 10] = [Item::Fly, Item::Drone, Item::Frame, Item::Battery, Item::Motors, Item::Map, Item::Video, Item::Training, Item::Settings, Item::Quit];
 
 /// Whether a menu line is there (the parts only for the custom build).
 fn shown(item: Item, cfg: &Config) -> bool {
@@ -273,6 +276,7 @@ fn navigate(
     mut save: ResMut<crate::settings::SaveRequested>,
     mut next: ResMut<NextState<AppState>>,
     mut exit: MessageWriter<AppExit>,
+    mut training: ResMut<crate::training::Training>,
 ) {
     if settings_open.0 {
         return; // the settings overlay has the keyboard
@@ -353,6 +357,14 @@ fn navigate(
             cfg.video.system = modes[(i + if d == 0 { 1 } else { d }).rem_euclid(modes.len() as i32) as usize].into();
             save.0 = true;
         }
+        Item::Training if d != 0 => {
+            let n = crate::training::LESSONS.len() as i32;
+            st.lesson = (st.lesson as i32 + d).rem_euclid(n) as usize;
+        }
+        Item::Training if enter => {
+            training.start(st.lesson, &mut cfg);
+            next.set(AppState::Loading);
+        }
         Item::Settings if enter => settings_open.0 = true,
         Item::Quit if enter => {
             exit.write(AppExit::Success);
@@ -378,6 +390,7 @@ fn refresh(
     window: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
+    training: Res<crate::training::Training>,
 ) {
     let drone = drones::by_id(&cfg.drone);
     let map = st.maps.iter().find(|m| m.0 == cfg.map).cloned().unwrap_or_else(|| {
@@ -404,6 +417,11 @@ fn refresh(
             Item::Motors => format!("   Motors   {}", arrows(&format!("{} {:.0}KV", part.stator, cfg.build.kv))),
             Item::Map => format!("Map    {}", arrows(&map.1)),
             Item::Video => format!("Video  {}", arrows(if cfg.video.gopro() { "GOPRO" } else if cfg.video.digital() { "DIGITAL HD" } else { "ANALOG" })),
+            Item::Training => {
+                let l = &crate::training::LESSONS[st.lesson];
+                let done = if training.progress.best.contains_key(l.title) { "  (passed)" } else { "" };
+                format!("Training  {}", arrows(&format!("{}. {}{done}", st.lesson + 1, l.title)))
+            }
             Item::Settings => "Settings".to_string(),
             Item::Quit => "Quit".to_string(),
         };
@@ -425,7 +443,7 @@ fn refresh(
         t.0 = s;
     }
     if let Ok(mut t) = map_info.single_mut() {
-        t.0 = map.2.clone();
+        t.0 = if ITEMS[st.selected] == Item::Training { crate::training::LESSONS[st.lesson].brief.to_string() } else { map.2.clone() };
     }
 
     // rebuild the turntable model when the drone changes, and frame it

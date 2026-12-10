@@ -49,6 +49,13 @@ defaults fit a Radiomaster Pocket (EdgeTX, AETR, arm on CH5).
 - Motor sound synthesized from each motor's RPM.
 - Gate courses with lap timing, a best-lap ghost, and DVR recording via ffmpeg.
 
+## Training
+
+Main menu → Training: seven lessons on an open field, each checked as you fly: hover in a ball
+for 10 s, yaw a full circle each way, fly a box of markers, a gate out and back, a figure eight
+round two poles, a flip, and a landing on a pad. Passed lessons and best times are kept;
+`--lesson <n>` starts one directly.
+
 ## Settings
 
 Everything is in `fpv-sim.toml` (created on first run, hot-reloaded, and edited by the Esc

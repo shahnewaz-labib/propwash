@@ -28,6 +28,7 @@ mod settings;
 mod sound;
 mod terrain;
 mod tour;
+mod training;
 mod video;
 mod world;
 
@@ -116,8 +117,10 @@ fn main() {
             }
         }
     }
+    // --lesson <n> starts a training lesson
+    let lesson = args.iter().position(|a| a == "--lesson").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<usize>().ok()).map(|n| n.clamp(1, training::LESSONS.len()) - 1);
     // --fly skips the main menu
-    let fly = args.iter().any(|a| a == "--fly") || replay.is_some();
+    let fly = args.iter().any(|a| a == "--fly") || replay.is_some() || lesson.is_some();
     let start = if tour.is_some() || bench.is_some() || fly { menu::AppState::Loading } else { menu::AppState::Menu };
     app
         // Radios are read through our own gilrs instance (radio.rs), which handles hotplug.
@@ -141,7 +144,7 @@ fn main() {
         .insert_resource(cfg)
         .add_plugins((radio::RadioPlugin, input::InputPlugin, world::WorldPlugin, quad::QuadPlugin, hud::HudPlugin, osd::OsdPlugin, video::VideoPlugin, sound::SoundPlugin))
         .insert_state(start)
-        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin, clouds::CloudsPlugin, menu::MenuPlugin, air::AirPlugin, loading::LoadingPlugin, blur::BlurPlugin, calibrate::CalibratePlugin, race::RacePlugin, playback::PlaybackPlugin, daylight::DaylightPlugin))
+        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin, clouds::CloudsPlugin, menu::MenuPlugin, air::AirPlugin, loading::LoadingPlugin, blur::BlurPlugin, calibrate::CalibratePlugin, race::RacePlugin, playback::PlaybackPlugin, daylight::DaylightPlugin, training::TrainingPlugin))
         .add_plugins((bevy::post_process::auto_exposure::AutoExposurePlugin, quality::QualityPlugin))
         .add_plugins(fps_logging);
     if let Some(t) = tour {
@@ -152,6 +155,12 @@ fn main() {
             app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
         }
         app.insert_resource(b).add_plugins(bench::BenchPlugin);
+    }
+    if let Some(i) = lesson {
+        let world = app.world_mut();
+        let mut cfg = world.resource::<config::Config>().clone();
+        world.resource_mut::<training::Training>().start(i, &mut cfg);
+        world.insert_resource(cfg);
     }
     if let Some(frames) = replay {
         app.insert_resource(playback::Playback::from_file(frames));

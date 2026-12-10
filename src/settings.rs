@@ -18,7 +18,7 @@ pub struct MenuOpen(pub bool);
 pub struct SaveRequested(pub bool);
 
 #[derive(Resource)]
-struct Watch {
+pub(crate) struct Watch {
     mtime: Option<SystemTime>,
     /// The map file being flown and its modification time (maps hot-reload too).
     map: (String, Option<SystemTime>),
@@ -27,12 +27,12 @@ struct Watch {
 }
 
 #[derive(Resource, Default)]
-struct Menu {
+pub(crate) struct Menu {
     selected: usize,
 }
 
 #[derive(Component)]
-struct MenuText;
+pub(crate) struct MenuText;
 
 struct Item {
     label: &'static str,
@@ -156,7 +156,7 @@ fn save(cfg: &Config, watch: &mut Watch) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn menu_input(
+pub(crate) fn menu_input(
     keys: Res<ButtonInput<KeyCode>>,
     state: Res<State<crate::menu::AppState>>,
     mut next_state: ResMut<NextState<crate::menu::AppState>>,
@@ -167,8 +167,10 @@ fn menu_input(
     mut watch: ResMut<Watch>,
     mut vtime: ResMut<Time<Virtual>>,
     mut text: Query<(&mut Text, &mut Visibility), With<MenuText>>,
+    playback: Option<Res<crate::playback::Playback>>,
 ) {
-    let flying = *state.get() == crate::menu::AppState::Flying;
+    // (during a replay Esc leaves the replay)
+    let flying = *state.get() == crate::menu::AppState::Flying && !playback.is_some_and(|p| p.active);
     if std::mem::take(&mut save_req.0) {
         save(&cfg, &mut watch);
     }

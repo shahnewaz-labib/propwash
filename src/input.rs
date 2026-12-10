@@ -107,7 +107,12 @@ fn read_input(
     mut sticks: ResMut<Sticks>,
     menu: Option<Res<crate::settings::MenuOpen>>,
     setup: Option<Res<crate::calibrate::RadioSetup>>,
+    playback: Option<Res<crate::playback::Playback>>,
 ) {
+    // a replay has the keyboard (and the sim is paused)
+    if playback.is_some_and(|p| p.active) {
+        return;
+    }
     // the radio setup screen has the sticks: nothing flies (and nothing arms)
     if setup.is_some_and(|s| s.open) {
         *sticks = Sticks { source: sticks.source, ..default() };

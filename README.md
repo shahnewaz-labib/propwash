@@ -24,8 +24,13 @@ cargo run --release -- --fly --screenshot a.png --after 5       # skip the menu;
 | Back to launch | hold `reset_button` | R |
 | Respawn a moment back | tap `reset_button` | Backspace |
 
-Esc/Tab: settings (pauses) · C: line-of-sight view · N: sound · F1: radio setup · F3: FPS ·
-F9: DVR · Ctrl+Q: quit.
+Esc/Tab: settings (pauses) · V: instant replay · O: stick overlay · C: line-of-sight view ·
+N: sound · F1: radio setup · F3: FPS · F9: DVR · Ctrl+Q: quit.
+
+**Instant replay (V):** the last two minutes, from 10 s back, through the FPV camera (OSD and
+all) or a chase (2), orbit (3) or pilot's-eye (4) camera. Space pauses, Left/Right seek,
+Up/Down change speed, S saves it to `replays/`; `--replay <file>` plays a saved one. F9 records
+what's on screen.
 
 **Radio:** plug it in as a USB joystick (picked up while running), press F1 and then Enter: a
 wizard asks you to move each stick and flip each switch, and maps the radio for you. The

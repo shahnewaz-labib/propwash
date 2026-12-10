@@ -377,6 +377,8 @@ pub struct VideoConfig {
     pub motion_blur: bool,
     /// FPS meter in the corner (F3 toggles it).
     pub show_fps: bool,
+    /// Your sticks drawn at the bottom of the screen (O).
+    pub stick_overlay: bool,
 }
 
 impl VideoConfig {
@@ -418,6 +420,7 @@ impl Default for VideoConfig {
             digital_scale: 1.4,
             motion_blur: true,
             show_fps: false,
+            stick_overlay: false,
         }
     }
 }

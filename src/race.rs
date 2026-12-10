@@ -355,9 +355,17 @@ fn run(
     q: Res<QuadState>,
     mut race: ResMut<RaceState>,
     mut session: ResMut<Session>,
-    mut boxes: Query<(&Children, &mut Visibility, Has<Clock>, Has<Centre>)>,
+    mut boxes: Query<(&Children, &mut Visibility, Has<Clock>, Has<Centre>), Or<(With<Clock>, With<Centre>, With<Popup>)>>,
     mut texts: Query<(&mut Text, &mut TextColor)>,
+    playback: Res<crate::playback::Playback>,
 ) {
+    // a replay has the screen (and the race is paused with the sim)
+    if playback.active {
+        for (_, mut vis, ..) in &mut boxes {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    }
     if session.map.as_deref() != Some(map.name.as_str()) {
         *session = Session::new(load(&map.name), &race);
         session.map = Some(map.name.clone());

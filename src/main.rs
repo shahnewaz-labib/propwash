@@ -15,6 +15,7 @@ mod input;
 mod loading;
 mod menu;
 mod osd;
+mod playback;
 mod plane;
 mod quality;
 mod quad;
@@ -96,8 +97,25 @@ fn main() {
         window_size = Some(b.window_size());
     }
     let mut app = App::new();
+    // --replay <file> watches a saved replay (on its map, with its drone)
+    let mut replay = None;
+    if let Some(path) = args.iter().position(|a| a == "--replay").and_then(|i| args.get(i + 1)) {
+        match std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| playback::decode(&b)) {
+            Ok((map, drone, frames)) => {
+                cfg.map = map;
+                if cfg.drone != drone {
+                    drones::select(&mut cfg, &drone);
+                }
+                replay = Some(frames);
+            }
+            Err(e) => {
+                eprintln!("{path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     // --fly skips the main menu
-    let fly = args.iter().any(|a| a == "--fly");
+    let fly = args.iter().any(|a| a == "--fly") || replay.is_some();
     let start = if tour.is_some() || bench.is_some() || fly { menu::AppState::Loading } else { menu::AppState::Menu };
     app
         // Radios are read through our own gilrs instance (radio.rs), which handles hotplug.
@@ -121,7 +139,7 @@ fn main() {
         .insert_resource(cfg)
         .add_plugins((radio::RadioPlugin, input::InputPlugin, world::WorldPlugin, quad::QuadPlugin, hud::HudPlugin, osd::OsdPlugin, video::VideoPlugin, sound::SoundPlugin))
         .insert_state(start)
-        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin, clouds::CloudsPlugin, menu::MenuPlugin, air::AirPlugin, loading::LoadingPlugin, blur::BlurPlugin, calibrate::CalibratePlugin, race::RacePlugin))
+        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin, clouds::CloudsPlugin, menu::MenuPlugin, air::AirPlugin, loading::LoadingPlugin, blur::BlurPlugin, calibrate::CalibratePlugin, race::RacePlugin, playback::PlaybackPlugin))
         .add_plugins((bevy::post_process::auto_exposure::AutoExposurePlugin, quality::QualityPlugin))
         .add_plugins(fps_logging);
     if let Some(t) = tour {
@@ -132,6 +150,9 @@ fn main() {
             app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
         }
         app.insert_resource(b).add_plugins(bench::BenchPlugin);
+    }
+    if let Some(frames) = replay {
+        app.insert_resource(playback::Playback::from_file(frames));
     }
     if let Some(path) = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)) {
         let after = args.iter().position(|a| a == "--after").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(4.0);

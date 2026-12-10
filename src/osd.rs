@@ -380,6 +380,7 @@ fn draw_osd(
     outdoor: Res<crate::terrain::Outdoor>,
     mut st: ResMut<OsdState>,
     mut images: ResMut<Assets<Image>>,
+    playback: Option<Res<crate::playback::Playback>>,
 ) {
     let now = time.elapsed_secs();
     let blink = (now * 2.5) as u32 % 2 == 0;
@@ -595,6 +596,10 @@ fn draw_osd(
 
     // The GoPro records the camera alone (no OSD, unless asked for)
     if cfg.video.gopro() && !cfg.gopro.osd {
+        g.0.fill(b' ');
+    }
+    // nor do the replay's outside cameras
+    if playback.is_some_and(|p| p.active && p.cam != crate::playback::Cam::Fpv) {
         g.0.fill(b' ');
     }
 

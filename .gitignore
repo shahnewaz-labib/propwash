@@ -7,3 +7,4 @@ ghosts/
 *.mp4
 bench/latest-*.toml
 records/
+replays/

@@ -24,11 +24,22 @@ pub(crate) struct View {
     line_of_sight: bool,
 }
 
+impl View {
+    pub fn line_of_sight(&self) -> bool {
+        self.line_of_sight
+    }
+}
+
+/// Another camera position for the view (the replay's chase cam, ...): the quad is shown.
+#[derive(Resource, Default)]
+pub struct CameraOverride(pub Option<Transform>);
+
 pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<View>()
+            .init_resource::<CameraOverride>()
             .add_systems(Startup, setup)
             .add_systems(Update, (toggles, update_camera, fps_meter));
     }
@@ -75,19 +86,20 @@ pub(crate) fn update_camera(
     mut smooth: Local<Option<Quat>>,
     cfg: Res<Config>,
     view: Res<View>,
+    over: Res<CameraOverride>,
     q: Res<QuadState>,
     map: Res<crate::world::MapInfo>,
     mut cam: Query<(&mut Transform, &mut Projection), With<FpvCamera>>,
     mut model: Query<&mut Visibility, With<crate::quad::Quad>>,
 ) {
     for mut v in &mut model {
-        let want = if view.line_of_sight { Visibility::Inherited } else { Visibility::Hidden };
+        let want = if view.line_of_sight || over.0.is_some() { Visibility::Inherited } else { Visibility::Hidden };
         if *v != want {
             *v = want;
         }
     }
     let Ok((mut t, mut proj)) = cam.single_mut() else { return };
-    let lens = crate::video::lens_for(&cfg, view.line_of_sight);
+    let lens = crate::video::lens_for(&cfg, view.line_of_sight || over.0.is_some());
     if let Projection::Perspective(p) = proj.as_mut() {
         if (p.fov - lens.render_vfov).abs() > 1e-4 {
             p.fov = lens.render_vfov;
@@ -97,7 +109,9 @@ pub(crate) fn update_camera(
             p.aspect_ratio = aspect;
         }
     }
-    if view.line_of_sight {
+    if let Some(o) = over.0 {
+        *t = o;
+    } else if view.line_of_sight {
         // Pilot standing in the living room corner, head height.
         let eye = map.pilot;
         *t = Transform::from_translation(eye).looking_at(q.pos, Vec3::Y);

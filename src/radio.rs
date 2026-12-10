@@ -18,6 +18,8 @@ pub struct Pad {
     /// Pressed buttons (`South`, ... or `Other(<code>)`, like Bevy names them).
     pub pressed: BTreeSet<String>,
     pub just_pressed: BTreeSet<String>,
+    /// USB vendor and product id, when the driver reports them.
+    pub usb_id: Option<(u16, u16)>,
 }
 
 impl Pad {
@@ -120,7 +122,82 @@ impl Plugin for RadioPlugin {
         let nodes = joystick_nodes();
         app.insert_resource(Backend { gilrs: new_gilrs(), devices: nodes, next_look: 0.0, rescan_at: None, retries: 0, prev_pressed: BTreeMap::new() })
             .init_resource::<Pads>()
-            .add_systems(PreUpdate, poll);
+            .add_systems(Startup, spawn_toast)
+            .add_systems(PreUpdate, poll)
+            .add_systems(Update, toast);
+    }
+}
+
+#[derive(Component)]
+struct Toast {
+    /// Seconds left on screen.
+    left: f32,
+}
+
+const TOAST_SECS: f32 = 6.0;
+
+fn spawn_toast(mut commands: Commands) {
+    commands.spawn((
+        Toast { left: 0.0 },
+        Text::new(""),
+        TextFont { font_size: bevy::text::FontSize::Px(16.0), ..default() },
+        TextColor(Color::srgb(0.75, 1.0, 0.8)),
+        BackgroundColor(Color::srgba(0.02, 0.08, 0.04, 0.85)),
+        BorderColor::all(Color::srgb(0.3, 0.9, 0.5)),
+        Visibility::Hidden,
+        // under the FPS meter
+        Node { position_type: PositionType::Absolute, right: px(8), top: px(44), padding: UiRect::axes(px(12), px(8)), border: UiRect::left(px(3)), ..default() },
+        GlobalZIndex(45),
+    ));
+}
+
+/// What the toast says about a radio that just showed up.
+fn describe(pad: &Pad, ic: &crate::config::InputConfig) -> String {
+    let mut s = format!("RADIO CONNECTED\n{}\n", pad.name);
+    let id = pad.usb_id.map_or(String::new(), |(v, p)| format!("  ·  USB {v:04x}:{p:04x}"));
+    s += &format!("{} axis{}{id}\n", pad.axes.len(), if pad.axes.len() == 1 { "" } else { "es" });
+    let sticks = [&ic.throttle, &ic.roll, &ic.pitch, &ic.yaw];
+    let mapped = sticks.iter().all(|b| pad.axes.contains_key(&b.axis));
+    let arm = if !ic.arm_axis.is_empty() && pad.axes.contains_key(&ic.arm_axis) {
+        format!("arm on {}", ic.arm_axis)
+    } else if ic.arm_button >= 0 {
+        format!("arm on button {}", ic.arm_button)
+    } else {
+        "arm with Space".into()
+    };
+    if mapped {
+        s += &format!("Sticks mapped ({arm})");
+    } else {
+        s += "Not mapped yet: F1, then Enter to set it up";
+    }
+    s
+}
+
+fn toast(
+    time: Res<Time<Real>>,
+    cfg: Res<crate::config::Config>,
+    pads: Res<Pads>,
+    mut known: Local<BTreeSet<String>>,
+    mut t: Query<(&mut Toast, &mut Text, &mut Visibility, &mut TextColor, &mut BorderColor)>,
+) {
+    let Ok((mut toast, mut text, mut vis, mut color, mut border)) = t.single_mut() else { return };
+    let now: BTreeSet<String> = pads.0.iter().map(|p| p.name.clone()).collect();
+    if let Some(pad) = pads.0.iter().find(|p| !known.contains(&p.name)) {
+        text.0 = describe(pad, &cfg.input);
+        color.0 = Color::srgb(0.75, 1.0, 0.8);
+        *border = BorderColor::all(Color::srgb(0.3, 0.9, 0.5));
+        toast.left = TOAST_SECS;
+    } else if let Some(gone) = known.difference(&now).next() {
+        text.0 = format!("RADIO DISCONNECTED\n{gone}");
+        color.0 = Color::srgb(1.0, 0.8, 0.6);
+        *border = BorderColor::all(Color::srgb(1.0, 0.5, 0.3));
+        toast.left = TOAST_SECS;
+    }
+    *known = now;
+    toast.left -= time.delta_secs();
+    let want = if toast.left > 0.0 { Visibility::Visible } else { Visibility::Hidden };
+    if *vis != want {
+        *vis = want;
     }
 }
 
@@ -175,7 +252,8 @@ fn poll(time: Res<Time<Real>>, mut be: ResMut<Backend>, mut pads: ResMut<Pads>) 
     let Some(cell) = gilrs.as_mut() else { return };
     let g = cell.get();
     for (id, gp) in g.gamepads() {
-        let mut pad = Pad { name: gp.name().to_string(), ..default() };
+        let usb_id = gp.vendor_id().zip(gp.product_id());
+        let mut pad = Pad { name: gp.name().to_string(), usb_id, ..default() };
         // Standard axes the device has read as centred until it reports them (like Bevy).
         for a in [Axis::LeftStickX, Axis::LeftStickY, Axis::LeftZ, Axis::RightStickX, Axis::RightStickY, Axis::RightZ] {
             if let Some(code) = gp.axis_code(a) {
@@ -199,5 +277,27 @@ fn poll(time: Res<Time<Real>>, mut be: ResMut<Backend>, mut pads: ResMut<Pads>) 
         pad.just_pressed = pad.pressed.difference(&before).cloned().collect();
         prev_pressed.insert(key, pad.pressed.clone());
         pads.0.push(pad);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toast_names_the_radio_and_says_whether_it_is_mapped() {
+        let ic = crate::config::InputConfig::default();
+        let mut pad = Pad { name: "Radiomaster Pocket Joystick".into(), usb_id: Some((0x1209, 0x4f54)), ..default() };
+        for a in ["LeftStickX", "LeftStickY", "LeftZ", "RightStickX", "RightStickY", "RightZ", "Other6", "Other7"] {
+            pad.axes.insert(a.into(), 0.0);
+        }
+        let s = describe(&pad, &ic);
+        println!("{s}\n");
+        assert!(s.contains("Radiomaster Pocket") && s.contains("8 axes") && s.contains("1209:4f54"));
+        assert!(s.contains("Sticks mapped (arm on RightStickY)"));
+        let pad = Pad { name: "Some Gamepad".into(), axes: [("Other3".to_string(), 0.0)].into(), ..default() };
+        let s = describe(&pad, &ic);
+        println!("{s}");
+        assert!(s.contains("Not mapped yet"));
     }
 }

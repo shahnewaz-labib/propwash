@@ -26,8 +26,9 @@ cargo run --release -- --tour out.mp4 --map maps/garage.toml   # render a fly-th
 Esc/Tab: settings (pauses) · C: line-of-sight view · N: sound · F1: radio setup · F3: FPS ·
 F9: DVR · Ctrl+Q: quit.
 
-**Radio:** plug it in as a USB joystick (picked up while running), press F1 to see its axes,
-and map them in `[input]`. The defaults fit a Radiomaster Pocket (EdgeTX, AETR, arm on CH5).
+**Radio:** plug it in as a USB joystick (picked up while running), press F1 and then Enter: a
+wizard asks you to move each stick and flip each switch, and maps the radio for you. The
+defaults fit a Radiomaster Pocket (EdgeTX, AETR, arm on CH5).
 
 ## What's simulated
 

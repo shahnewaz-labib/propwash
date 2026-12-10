@@ -89,6 +89,11 @@ fn read_binding(pad: &Pad, b: &AxisBinding) -> Option<f32> {
     Some(if b.invert { -v } else { v })
 }
 
+/// A switch on an axis: on above `threshold`, or (inverted) below `-threshold`.
+pub fn switch_on(v: f32, threshold: f32, invert: bool) -> bool {
+    if invert { v < -threshold } else { v > threshold }
+}
+
 fn deadband(v: f32, d: f32) -> f32 {
     if v.abs() <= d { 0.0 } else { (v - d * v.signum()) / (1.0 - d) }
 }
@@ -101,7 +106,14 @@ fn read_input(
     mut kb: ResMut<KeyboardState>,
     mut sticks: ResMut<Sticks>,
     menu: Option<Res<crate::settings::MenuOpen>>,
+    setup: Option<Res<crate::calibrate::RadioSetup>>,
 ) {
+    // the radio setup screen has the sticks: nothing flies (and nothing arms)
+    if setup.is_some_and(|s| s.open) {
+        *sticks = Sticks { source: sticks.source, ..default() };
+        kb.armed = false;
+        return;
+    }
     let menu_open = menu.is_some_and(|m| m.0);
     let ic = &cfg.input;
     let reset_key = keys.just_pressed(KeyCode::KeyR) && !menu_open;
@@ -130,7 +142,7 @@ fn read_input(
 
         let arm_switch = if let Some(axis) = parse_axis(&ic.arm_axis) {
             let v = pad.axis(&axis_name(&axis)).unwrap_or(0.0);
-            if ic.arm_invert { v < -ic.arm_threshold } else { v > ic.arm_threshold }
+            switch_on(v, ic.arm_threshold, ic.arm_invert)
         } else {
             let pressed = pad.pressed_code(ic.arm_button);
             if (pressed && !kb.last_arm_button) || keys.just_pressed(KeyCode::Space) {
@@ -140,11 +152,11 @@ fn read_input(
             kb.armed
         };
         let angle_mode = match parse_axis(&ic.mode_axis) {
-            Some(axis) => pad.axis(&axis_name(&axis)).unwrap_or(0.0) > ic.mode_threshold,
+            Some(axis) => switch_on(pad.axis(&axis_name(&axis)).unwrap_or(0.0), ic.mode_threshold, ic.mode_invert),
             None => key_angle,
         };
         let turtle_switch = match parse_axis(&ic.turtle_axis) {
-            Some(axis) => pad.axis(&axis_name(&axis)).unwrap_or(0.0) > 0.5,
+            Some(axis) => switch_on(pad.axis(&axis_name(&axis)).unwrap_or(0.0), ic.turtle_threshold, ic.turtle_invert),
             None => key_turtle,
         };
         let (mut reset_btn, mut respawn_btn) = (false, false);

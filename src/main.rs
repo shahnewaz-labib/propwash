@@ -3,6 +3,7 @@ mod bake;
 mod bench;
 mod blur;
 mod bfimport;
+mod calibrate;
 mod clouds;
 mod config;
 mod drones;
@@ -117,7 +118,7 @@ fn main() {
         .insert_resource(cfg)
         .add_plugins((radio::RadioPlugin, input::InputPlugin, world::WorldPlugin, quad::QuadPlugin, hud::HudPlugin, osd::OsdPlugin, video::VideoPlugin, sound::SoundPlugin))
         .insert_state(start)
-        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin, clouds::CloudsPlugin, menu::MenuPlugin, air::AirPlugin, loading::LoadingPlugin, blur::BlurPlugin))
+        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin, clouds::CloudsPlugin, menu::MenuPlugin, air::AirPlugin, loading::LoadingPlugin, blur::BlurPlugin, calibrate::CalibratePlugin))
         .add_plugins((bevy::post_process::auto_exposure::AutoExposurePlugin, quality::QualityPlugin))
         .add_plugins(fps_logging);
     if let Some(t) = tour {

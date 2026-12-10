@@ -1,16 +1,12 @@
-//! FPV camera, analog-style OSD, video noise overlay and the radio calibration screen.
+//! FPV and line-of-sight cameras, and the FPS meter.
 
 use crate::config::Config;
-use crate::input::Sticks;
 use crate::quad::QuadState;
 use bevy::camera::PerspectiveProjection;
 use bevy::prelude::*;
 
 #[derive(Component)]
 pub struct FpvCamera;
-
-#[derive(Component)]
-struct CalibrationText;
 
 #[derive(Component)]
 struct FpsText;
@@ -26,7 +22,6 @@ struct FpsWindow {
 #[derive(Resource, Default)]
 pub(crate) struct View {
     line_of_sight: bool,
-    calibration: bool,
 }
 
 pub struct HudPlugin;
@@ -35,7 +30,7 @@ impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<View>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (toggles, update_camera, update_calibration, fps_meter));
+            .add_systems(Update, (toggles, update_camera, fps_meter));
     }
 }
 
@@ -58,12 +53,6 @@ fn setup(mut commands: Commands, target: Res<crate::video::VideoTarget>) {
         Node { position_type: PositionType::Absolute, right: px(8), top: px(8), padding: UiRect::axes(px(8), px(4)), ..default() },
         GlobalZIndex(40),
     ));
-    commands.spawn((
-        CalibrationText, Text::new(""), TextFont { font_size: bevy::text::FontSize::Px(18.0), ..default() }, TextColor(Color::srgb(0.6, 1.0, 0.7)),
-        BackgroundColor(Color::BLACK.with_alpha(0.75)),
-        Visibility::Hidden,
-        Node { position_type: PositionType::Absolute, left: px(20), top: px(20), padding: UiRect::all(px(12)), ..default() },
-    ));
 }
 
 fn toggles(
@@ -75,9 +64,6 @@ fn toggles(
     if keys.just_pressed(KeyCode::KeyC) {
         view.line_of_sight = !view.line_of_sight;
         los.0 = view.line_of_sight;
-    }
-    if keys.just_pressed(KeyCode::F1) {
-        view.calibration = !view.calibration;
     }
     if keys.just_pressed(KeyCode::KeyQ) && (keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight)) {
         exit.write(AppExit::Success);
@@ -153,43 +139,6 @@ fn stabilized(g: &crate::config::GoproConfig, target: Quat, dt: f32, smooth: &mu
     }
     rot
 }
-
-fn update_calibration(
-    view: Res<View>,
-    cfg: Res<Config>,
-    sticks: Res<Sticks>,
-    pads: Res<crate::radio::Pads>,
-    mut text: Query<(&mut Text, &mut Visibility), With<CalibrationText>>,
-) {
-    let Ok((mut text, mut vis)) = text.single_mut() else { return };
-    *vis = if view.calibration { Visibility::Visible } else { Visibility::Hidden };
-    if !view.calibration {
-        return;
-    }
-    let mut s = String::from("RADIO SETUP (F1 to close)\n\n");
-    if pads.0.is_empty() {
-        s += "No gamepad/radio detected.\nPlug the radio in via USB and pick \"USB Joystick (HID)\".\n";
-    }
-    for pad in &pads.0 {
-        s += &format!("{}\n", pad.name);
-        for (n, &v) in &pad.axes {
-            let bar_len = ((v + 1.0) * 10.0).round().clamp(0.0, 20.0) as usize;
-            s += &format!("  {n:<12} {v:+.3}  [{:<20}]\n", "#".repeat(bar_len));
-        }
-        let pressed: Vec<String> = pad.pressed.iter().cloned().collect();
-        s += &format!("  buttons: {}\n\n", if pressed.is_empty() { "-".into() } else { pressed.join(" ") });
-    }
-    s += &format!(
-        "Mapped:  T {:.2}  R {:+.2}  P {:+.2}  Y {:+.2}  arm {}\n\n\
-         Move each stick, note which axis moves, then edit [input] in\n\
-         {} (axis name, invert, min/max). Restart to apply.",
-        sticks.throttle, sticks.roll, sticks.pitch, sticks.yaw, sticks.arm_switch,
-        crate::config::CONFIG_PATH,
-    );
-    let _ = &cfg;
-    text.0 = s;
-}
-
 
 /// FPS meter: average FPS and frame time over the last half second, plus the slowest frame in
 /// that window (a stutter shows up there even when the average looks fine).

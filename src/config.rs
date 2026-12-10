@@ -512,7 +512,7 @@ pub struct AxisBinding {
     /// Axis name: LeftStickX, LeftStickY, LeftZ, RightStickX, RightStickY, RightZ, or Other0..Other255.
     pub axis: String,
     pub invert: bool,
-    /// Raw readings at stick extremes (from the calibration overlay, F1).
+    /// Raw readings at stick extremes (the F1 radio setup measures them).
     pub min: f32,
     pub max: f32,
 }
@@ -537,10 +537,14 @@ pub struct InputConfig {
     pub arm_invert: bool,
     /// Turtle-mode (crash flip) switch axis. Leave empty to toggle with the T key.
     pub turtle_axis: String,
+    pub turtle_threshold: f32,
+    pub turtle_invert: bool,
     /// Flight-mode switch axis: above +mode_threshold = ANGLE, otherwise ACRO.
     /// Leave empty to toggle with the M key instead.
     pub mode_axis: String,
     pub mode_threshold: f32,
+    /// ANGLE when the axis is BELOW -mode_threshold instead.
+    pub mode_invert: bool,
     /// Gamepad button index that toggles arm (used when arm_axis is empty), -1 = none.
     pub arm_button: i32,
     pub reset_button: i32,
@@ -563,7 +567,10 @@ impl Default for InputConfig {
             arm_invert: false,
             mode_axis: String::new(),
             turtle_axis: String::new(),
+            turtle_threshold: 0.5,
+            turtle_invert: false,
             mode_threshold: 0.5,
+            mode_invert: false,
             arm_button: -1,
             reset_button: -1,
             deadband: 0.01,

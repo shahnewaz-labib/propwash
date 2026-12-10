@@ -56,6 +56,13 @@ on the LAN (or set `[multiplayer] address = "192.168.1.20:7777"`). Everyone sees
 with name tags (`name`, default your user name) and a leaderboard of laps and best laps; joining
 pilots fly the host's map. It's UDP on port 7777 (`port`).
 
+## Head tracking
+
+Turn *Head tracking* on in the Esc menu and point opentrack's **UDP over network** output at
+`127.0.0.1:4242` (webcam face tracking, an IR clip, a phone app, a headset's tracker): the FPV
+camera turns with your head like a camera on a pan-tilt gimbal, and in line-of-sight view you
+look around. Home re-centres it; `[head_tracking]` has `scale`, `invert_yaw` and `invert_pitch`.
+
 ## Training
 
 Main menu → Training: seven lessons on an open field, each checked as you fly: hover in a ball

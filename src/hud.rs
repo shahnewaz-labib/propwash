@@ -87,6 +87,7 @@ pub(crate) fn update_camera(
     cfg: Res<Config>,
     view: Res<View>,
     over: Res<CameraOverride>,
+    head: Res<crate::headtrack::Head>,
     q: Res<QuadState>,
     map: Res<crate::world::MapInfo>,
     mut cam: Query<(&mut Transform, &mut Projection), With<FpvCamera>>,
@@ -115,9 +116,12 @@ pub(crate) fn update_camera(
         // Pilot standing in the living room corner, head height.
         let eye = map.pilot;
         *t = Transform::from_translation(eye).looking_at(q.pos, Vec3::Y);
+        // looking round from where you stand: pan around the vertical, then tilt
+        t.rotation = head.pan * t.rotation * head.tilt;
     } else {
         let tilt = Quat::from_rotation_x(cfg.camera.uptilt.to_radians());
-        let mut rot = q.rot * tilt;
+        // head tracking: the camera on a pan-tilt gimbal (pan around the frame's up axis)
+        let mut rot = q.rot * head.pan * tilt * head.tilt;
         t.translation = q.pos + q.rot * Vec3::from(cfg.quad.camera_offset);
         if cfg.video.gopro() && (cfg.gopro.stabilize || cfg.gopro.horizon_lock) {
             rot = stabilized(&cfg.gopro, rot, time.delta_secs(), &mut smooth);

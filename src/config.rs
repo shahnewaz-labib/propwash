@@ -43,6 +43,8 @@ pub struct Config {
     pub gopro: GoproConfig,
     /// LAN multiplayer.
     pub multiplayer: crate::net::NetConfig,
+    /// Head tracking from opentrack.
+    pub head_tracking: crate::headtrack::HeadConfig,
     /// The parts of the "custom" drone (main menu: Drone = Custom build).
     pub build: crate::builder::BuildConfig,
 }
@@ -620,6 +622,7 @@ impl Default for Config {
             gopro: GoproConfig::default(),
             build: Default::default(),
             multiplayer: Default::default(),
+            head_tracking: Default::default(),
         }
     }
 }

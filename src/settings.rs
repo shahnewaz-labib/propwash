@@ -112,6 +112,7 @@ fn items() -> Vec<Item> {
         Item { label: "Motor sound", get: |c| if c.sound.enabled { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.sound.enabled = !c.sound.enabled },
         Item { label: "Volume", get: |c| format!("{:.0}%", c.sound.volume * 100.0), adjust: |c, d| step(&mut c.sound.volume, d, 0.05, 0.0, 1.0) },
         Item { label: "Infinite battery", get: |c| if c.infinite_battery { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.infinite_battery = !c.infinite_battery },
+        Item { label: "Head tracking (opentrack)", get: |c| if c.head_tracking.enabled { "ON".into() } else { "OFF".into() }, adjust: |c, _| c.head_tracking.enabled = !c.head_tracking.enabled },
         Item { label: "Multiplayer (LAN)", get: |c| c.multiplayer.mode.clone(), adjust: |c, d| c.multiplayer.mode = cycle(&c.multiplayer.mode, &["off".to_string(), "host".into(), "join".into()], d) },
         Item { label: "Time of day (reloads)", get: |c| c.time_of_day.clone(), adjust: |c, d| c.time_of_day = cycle(&c.time_of_day, &crate::daylight::TIMES.map(String::from), d) },
         Item { label: "Headlight", get: |c| c.headlight.clone(), adjust: |c, d| c.headlight = cycle(&c.headlight, &["auto".to_string(), "on".into(), "off".into()], d) },

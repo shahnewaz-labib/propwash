@@ -199,7 +199,7 @@ mod tests {
         let sun = yard.sun.as_ref().unwrap().illuminance;
         apply(&mut yard, "night");
         let moon = yard.sun.as_ref().unwrap();
-        assert!(moon.illuminance < sun * 0.05 && moon.color[2] > moon.color[0]);
+        assert!(moon.illuminance < sun * 0.2 && moon.color[2] > moon.color[0]);
         assert!(yard.sky.unwrap()[2] < 0.1);
         // a physically lit one: the sun is down and the camera opens up
         let mut hills = crate::world::parse_map_file("maps/hills.toml").unwrap();

@@ -1,0 +1,136 @@
+[meta]
+commit = "5e05c49-dirty"
+gpu = "AMD Radeon RX 5500 XT (RADV NAVI14)"
+video = "digital"
+render = "2688x1512"
+seconds = 25.0
+
+[[map]]
+map = ""
+name = "house (built in)"
+frames = 4481
+fps = 179.24
+avg_ms = 5.5792203
+p50_ms = 4.951738
+p95_ms = 10.271204
+p99_ms = 14.477813
+max_ms = 23.939371
+over_16ms = 0.4686454
+over_33ms = 0.0
+
+[[map]]
+map = "maps/backyard.toml"
+name = "backyard"
+frames = 4647
+fps = 185.88
+avg_ms = 5.379911
+p50_ms = 4.717617
+p95_ms = 8.053597
+p99_ms = 8.8678665
+max_ms = 10.914696
+over_16ms = 0.0
+over_33ms = 0.0
+
+[[map]]
+map = "maps/coast.toml"
+name = "coast"
+frames = 2522
+fps = 100.88
+avg_ms = 9.917054
+p50_ms = 8.912496
+p95_ms = 15.761379
+p99_ms = 20.155355
+max_ms = 28.428745
+over_16ms = 3.8193016
+over_33ms = 0.0
+
+[[map]]
+map = "maps/cumulus.toml"
+name = "cumulus"
+frames = 1275
+fps = 51.0
+avg_ms = 19.612228
+p50_ms = 19.408888
+p95_ms = 24.088375
+p99_ms = 27.16088
+max_ms = 33.314014
+over_16ms = 92.47059
+over_33ms = 0.0
+
+[[map]]
+map = "maps/garage.toml"
+name = "garage"
+frames = 2690
+fps = 107.6
+avg_ms = 9.299232
+p50_ms = 10.67883
+p95_ms = 16.445803
+p99_ms = 17.939022
+max_ms = 27.529398
+over_16ms = 3.8289964
+over_33ms = 0.0
+
+[[map]]
+map = "maps/hills.toml"
+name = "hills"
+frames = 1644
+fps = 65.76
+avg_ms = 15.209869
+p50_ms = 13.841942
+p95_ms = 23.187326
+p99_ms = 26.773975
+max_ms = 33.537148
+over_16ms = 25.973236
+over_33ms = 0.06393862
+
+[[map]]
+map = "maps/javakheti.toml"
+name = "javakheti"
+frames = 1493
+fps = 59.72
+avg_ms = 16.75922
+p50_ms = 15.8570595
+p95_ms = 22.679281
+p99_ms = 26.255875
+max_ms = 30.007065
+over_16ms = 30.609512
+over_33ms = 0.0
+
+[[map]]
+map = "maps/kids-room.toml"
+name = "kids-room"
+frames = 2327
+fps = 93.08
+avg_ms = 10.745452
+p50_ms = 11.635832
+p95_ms = 17.02838
+p99_ms = 18.552706
+max_ms = 25.492226
+over_16ms = 7.377778
+over_33ms = 0.0
+
+[[map]]
+map = "maps/kobuleti.toml"
+name = "kobuleti"
+frames = 1368
+fps = 54.72
+avg_ms = 18.278551
+p50_ms = 16.958189
+p95_ms = 23.715897
+p99_ms = 26.569466
+max_ms = 34.83796
+over_16ms = 54.605263
+over_33ms = 0.07535795
+
+[[map]]
+map = "maps/office.toml"
+name = "office"
+frames = 2205
+fps = 88.2
+avg_ms = 11.340242
+p50_ms = 11.884961
+p95_ms = 17.193497
+p99_ms = 18.784756
+max_ms = 22.162205
+over_16ms = 8.208617
+over_33ms = 0.0

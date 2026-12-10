@@ -379,8 +379,13 @@ pub fn run_children(args: &[String]) -> Option<i32> {
     if let Ok(s) = toml::to_string_pretty(&merged) {
         let _ = std::fs::write(&b.out, s);
     }
-    let failed = summarize(&merged, b.baseline.as_deref(), b.tolerance, b.max_p95) || merged.maps.len() < b.maps.len();
+    let failed = summarize(&merged, b.baseline.as_deref(), b.tolerance, b.max_p95);
     println!("bench: report written to {}", b.out);
+    if merged.maps.len() < b.maps.len() {
+        // a map didn't run at all: not a measurement, so never a baseline
+        println!("bench: {} of {} maps failed to run", b.maps.len() - merged.maps.len(), b.maps.len());
+        return Some(3);
+    }
     Some(if failed { 2 } else { 0 })
 }
 

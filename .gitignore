@@ -5,3 +5,4 @@ fpv-sim.toml
 ghosts/
 *.wav
 *.mp4
+bench/latest-*.toml

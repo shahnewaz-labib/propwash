@@ -255,7 +255,8 @@ scripts/bench.sh --maps maps/cumulus.toml,maps/kobuleti.toml --tolerance 5
 
 It exits with code 2 if a map got slower than the baseline (median or 95th percentile more
 than 10% slower, 99th more than 15%, beyond a little noise) or is unplayable (95th percentile
-frame over 25 ms; `--max-p95` changes that). Results go to `bench/latest-<video>.toml`, next to
+frame over 25 ms; `--max-p95` changes that), and with code 3 if a map failed to run (then
+`--save` keeps the old baseline). Results go to `bench/latest-<video>.toml`, next to
 the baseline `bench/baseline-<video>.toml`. The benchmark uses the built-in default settings
 (with the Dolphin), not your `fpv-sim.toml`, so runs stay comparable; `--user-config` measures
 your own setup. Baselines belong to one machine: the report notes the GPU and resolution, and

@@ -53,12 +53,21 @@ struct MenuState {
 enum Item {
     Fly,
     Drone,
+    /// The custom build's parts (only shown for it).
+    Frame,
+    Battery,
+    Motors,
     Map,
     Video,
     Settings,
     Quit,
 }
-const ITEMS: [Item; 6] = [Item::Fly, Item::Drone, Item::Map, Item::Video, Item::Settings, Item::Quit];
+const ITEMS: [Item; 9] = [Item::Fly, Item::Drone, Item::Frame, Item::Battery, Item::Motors, Item::Map, Item::Video, Item::Settings, Item::Quit];
+
+/// Whether a menu line is there (the parts only for the custom build).
+fn shown(item: Item, cfg: &Config) -> bool {
+    !matches!(item, Item::Frame | Item::Battery | Item::Motors) || cfg.drone == "custom"
+}
 
 pub struct MenuPlugin;
 
@@ -294,11 +303,20 @@ fn navigate(
         }
     }
     let n = ITEMS.len();
+    let step = |from: usize, by: usize| {
+        let mut i = from;
+        loop {
+            i = (i + by) % n;
+            if shown(ITEMS[i], &cfg) || i == from {
+                return i;
+            }
+        }
+    };
     if up {
-        st.selected = (st.selected + n - 1) % n;
+        st.selected = step(st.selected, n - 1);
     }
     if down {
-        st.selected = (st.selected + 1) % n;
+        st.selected = step(st.selected, 1);
     }
     let d = right as i32 - left as i32;
     let enter = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
@@ -309,6 +327,16 @@ fn navigate(
             let i = ids.iter().position(|id| *id == cfg.drone).unwrap_or(0) as i32;
             let id = ids[(i + if d == 0 { 1 } else { d }).rem_euclid(ids.len() as i32) as usize];
             drones::select(&mut cfg, id);
+            save.0 = true;
+        }
+        Item::Frame | Item::Battery | Item::Motors if d != 0 || enter => {
+            let d = if d == 0 { 1 } else { d };
+            match ITEMS[st.selected] {
+                Item::Frame => cfg.build.step_frame(d),
+                Item::Battery => cfg.build.step_battery(d),
+                _ => cfg.build.step_kv(d),
+            }
+            drones::select(&mut cfg, "custom");
             save.0 = true;
         }
         Item::Map if d != 0 || enter => {
@@ -338,7 +366,7 @@ fn refresh(
     mut commands: Commands,
     cfg: Res<Config>,
     mut st: ResMut<MenuState>,
-    mut rows: Query<(&ItemRow, &mut BackgroundColor)>,
+    mut rows: Query<(&ItemRow, &mut BackgroundColor, &mut Node)>,
     mut texts: Query<(&ItemText, &mut Text, &mut TextColor)>,
     mut title: Query<&mut Text, (With<DroneTitle>, Without<ItemText>, Without<DroneInfo>, Without<MapInfoText>)>,
     mut info: Query<&mut Text, (With<DroneInfo>, Without<ItemText>, Without<DroneTitle>, Without<MapInfoText>)>,
@@ -356,8 +384,14 @@ fn refresh(
         let file = std::path::Path::new(&cfg.map).file_stem().map_or(String::new(), |f| f.to_string_lossy().into_owned());
         (cfg.map.clone(), file, String::new())
     });
-    for (row, mut bg) in &mut rows {
+    let custom = cfg.drone == "custom";
+    let part = crate::builder::frame(&cfg.build.frame);
+    for (row, mut bg, mut node) in &mut rows {
         *bg = if row.0 == st.selected { BackgroundColor(Color::srgba(0.3, 1.0, 0.55, 0.16)) } else { BackgroundColor(Color::NONE) };
+        let display = if shown(ITEMS[row.0], &cfg) { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
     }
     for (it, mut text, mut color) in &mut texts {
         let sel = it.0 == st.selected;
@@ -365,6 +399,9 @@ fn refresh(
         text.0 = match ITEMS[it.0] {
             Item::Fly => "FLY".to_string(),
             Item::Drone => format!("Drone  {}", arrows(drone.short)),
+            Item::Frame => format!("   Frame    {}", arrows(part.name)),
+            Item::Battery => format!("   Battery  {}", arrows(&cfg.build.battery_label())),
+            Item::Motors => format!("   Motors   {}", arrows(&format!("{} {:.0}KV", part.stator, cfg.build.kv))),
             Item::Map => format!("Map    {}", arrows(&map.1)),
             Item::Video => format!("Video  {}", arrows(if cfg.video.gopro() { "GOPRO" } else if cfg.video.digital() { "DIGITAL HD" } else { "ANALOG" })),
             Item::Settings => "Settings".to_string(),
@@ -373,11 +410,16 @@ fn refresh(
         color.0 = if sel { Color::srgb(0.3, 1.0, 0.55) } else { Color::srgb(0.88, 0.9, 0.92) };
     }
     if let Ok(mut t) = title.single_mut() {
-        t.0 = drone.name.to_string();
+        t.0 = if custom { format!("Custom build: {}", part.name) } else { drone.name.to_string() };
     }
     if let Ok(mut t) = info.single_mut() {
-        let mut s = format!("{}\n\n", drone.blurb);
-        for (k, v) in drone.specs {
+        let (blurb, specs): (&str, Vec<(String, String)>) = if custom {
+            (part.blurb, crate::builder::specs(&cfg.build))
+        } else {
+            (drone.blurb, drone.specs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
+        };
+        let mut s = format!("{blurb}\n\n");
+        for (k, v) in specs {
             s += &format!("{k:<16}{v}\n");
         }
         t.0 = s;
@@ -387,21 +429,23 @@ fn refresh(
     }
 
     // rebuild the turntable model when the drone changes, and frame it
-    if st.preview_built.as_deref() != Some(drone.id) {
-        st.preview_built = Some(drone.id.to_string());
+    let drone_size = drones::size(&cfg);
+    let key = format!("{}:{}", drone.id, cfg.build.frame);
+    if st.preview_built.as_deref() != Some(key.as_str()) {
+        st.preview_built = Some(key);
         for e in &preview {
             commands.entity(e).despawn();
         }
         if let Ok(tt) = turntable.single() {
-            let lift = drone.size * 0.12;
+            let lift = drone_size * 0.12;
             commands.entity(tt).with_children(|t| {
                 t.spawn((Preview, Transform::from_xyz(0.0, lift, 0.0), Visibility::default()))
-                    .with_children(|p| drones::spawn_model(drone.id, p, &mut meshes, &mut mats, true));
+                    .with_children(|p| drones::spawn_model(drone.id, &cfg.build, p, &mut meshes, &mut mats, true));
             });
         }
         // scale the disc to the drone
         if let Ok(mut d) = disc.single_mut() {
-            *d = Transform::from_scale(Vec3::splat(drone.size * 0.75));
+            *d = Transform::from_scale(Vec3::splat(drone_size * 0.75));
         }
     }
     // The 3D view fills the right-hand panel above the spec sheet; frame the turntable in it.
@@ -415,10 +459,10 @@ fn refresh(
         }
         let half_fov = if let Projection::Perspective(p) = proj { p.fov * 0.5 } else { 0.26 };
         let aspect = size.x as f32 / size.y as f32;
-        let r = drone.size * 0.8; // disc radius plus a margin
+        let r = drone_size * 0.8; // disc radius plus a margin
         let dist = (r / half_fov.tan()).max(r / (half_fov.tan() * aspect)) * 1.15;
         let dir = Vec3::new(0.42, 0.45, 1.0).normalize();
-        *t = Transform::from_translation(STAGE + dir * dist).looking_at(STAGE + Vec3::Y * drone.size * 0.08, Vec3::Y);
+        *t = Transform::from_translation(STAGE + dir * dist).looking_at(STAGE + Vec3::Y * drone_size * 0.08, Vec3::Y);
     }
 }
 

@@ -2,6 +2,7 @@ mod air;
 mod bake;
 mod bench;
 mod blur;
+mod builder;
 mod bfimport;
 mod calibrate;
 mod clouds;
@@ -156,7 +157,8 @@ fn main() {
     }
     if let Some(path) = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)) {
         let after = args.iter().position(|a| a == "--after").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(4.0);
-        app.add_plugins(ScreenshotAfter { path: path.clone(), after });
+        // (without --fly: of the main menu)
+        app.add_plugins(ScreenshotAfter { path: path.clone(), after, state: if start == menu::AppState::Menu { menu::AppState::Menu } else { menu::AppState::Flying } });
     }
     if let AppExit::Error(code) = app.run() {
         std::process::exit(code.get() as i32);
@@ -179,11 +181,12 @@ fn fps_logging(app: &mut App) {
 struct ScreenshotAfter {
     path: String,
     after: f32,
+    state: menu::AppState,
 }
 
 impl Plugin for ScreenshotAfter {
     fn build(&self, app: &mut App) {
-        app.insert_resource(self.clone()).add_systems(Update, screenshot_after.run_if(in_state(menu::AppState::Flying)));
+        app.insert_resource(self.clone()).add_systems(Update, screenshot_after.run_if(in_state(self.state)));
     }
 }
 

@@ -62,6 +62,9 @@ menu). Handy ones:
 - `[rates]`, `[angle]`, `[camera]`: rates, tilt limit, uptilt and FOV.
 - `[video] system`: `"analog"`, `"digital"` or `"gopro"`. GoPro quality knobs are in `[gopro]`.
 - `[quad]`: the physics. Picking a drone in the menu loads its preset.
+- **Custom build** (Drone in the main menu): pick a frame class (65 mm whoop up to 7" long
+  range), battery and motor KV. Weight, thrust, inertia, drag, current, PIDs and the model
+  follow from the parts, with the spec sheet (thrust/weight, hover throttle, flight time).
 - `[osd]`: element positions on Betaflight's grid.
 
 ## Maps

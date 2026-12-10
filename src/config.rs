@@ -34,6 +34,8 @@ pub struct Config {
     pub input: InputConfig,
     /// GoPro mode (`video.system = "gopro"`): what the onboard action camera records.
     pub gopro: GoproConfig,
+    /// The parts of the "custom" drone (main menu: Drone = Custom build).
+    pub build: crate::builder::BuildConfig,
 }
 
 /// GoPro mode: the footage an action camera on the quad records, everything rendered at its
@@ -603,6 +605,7 @@ impl Default for Config {
             osd: OsdConfig::default(),
             input: InputConfig::default(),
             gopro: GoproConfig::default(),
+            build: Default::default(),
         }
     }
 }

@@ -20,7 +20,7 @@ pub struct Drone {
     pub size: f32,
 }
 
-pub fn all() -> [Drone; 3] {
+pub fn all() -> [Drone; 4] {
     [
         Drone {
             id: "meteor75",
@@ -82,7 +82,19 @@ pub fn all() -> [Drone; 3] {
             vtx_dbm: 30.0,
             size: 0.85,
         },
+        // its specs, name and physics come from the parts in [build] (builder.rs)
+        Drone { id: "custom", name: "Custom build", short: "Custom build", craft: "CUSTOM", blurb: "", specs: &[], uptilt: 25.0, quad: QuadConfig::default, vtx_dbm: 25.0, size: 0.2 },
     ]
+}
+
+/// Rough size (m) of the drone as configured (the custom build's depends on its frame).
+pub fn size(cfg: &Config) -> f32 {
+    if cfg.drone == "custom" {
+        let f = crate::builder::frame(&cfg.build.frame);
+        f.arm * 2.0 * std::f32::consts::SQRT_2 + f.prop * 0.0254
+    } else {
+        by_id(&cfg.drone).size
+    }
 }
 
 pub fn by_id(id: &str) -> Drone {
@@ -92,7 +104,7 @@ pub fn by_id(id: &str) -> Drone {
 /// If the config names a drone but its [quad] numbers are clearly another drone's (e.g. `drone`
 /// was edited by hand), load that drone's preset.
 pub fn ensure_consistent(cfg: &mut Config) {
-    let preset = (by_id(&cfg.drone).quad)();
+    let preset = if cfg.drone == "custom" { crate::builder::build(&cfg.build) } else { (by_id(&cfg.drone).quad)() };
     let ratio = cfg.quad.mass / preset.mass;
     if cfg.quad.cells != preset.cells || !(0.6..1.6).contains(&ratio) {
         let id = cfg.drone.clone();
@@ -104,6 +116,14 @@ pub fn ensure_consistent(cfg: &mut Config) {
 pub fn select(cfg: &mut Config, id: &str) {
     let d = by_id(id);
     cfg.drone = d.id.to_string();
+    if d.id == "custom" {
+        let f = crate::builder::frame(&cfg.build.frame);
+        cfg.quad = crate::builder::build(&cfg.build);
+        cfg.camera.uptilt = f.uptilt;
+        cfg.osd.craft_name = d.craft.to_string();
+        cfg.video.vtx_power_dbm = f.vtx_dbm;
+        return;
+    }
     cfg.quad = (d.quad)();
     cfg.camera.uptilt = d.uptilt;
     cfg.osd.craft_name = d.craft.to_string();
@@ -187,7 +207,14 @@ fn mat(mats: &mut Assets<StandardMaterial>, c: Color, rough: f32, metal: f32) ->
 
 /// Build the drone's model as children of `parent`. The quad's origin is its centre of mass;
 /// -Z is forward. `blades` = individual prop blades (menu); otherwise a translucent prop disc.
-pub fn spawn_model(id: &str, parent: &mut ChildSpawnerCommands, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, blades: bool) {
+pub fn spawn_model(id: &str, build: &crate::builder::BuildConfig, parent: &mut ChildSpawnerCommands, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, blades: bool) {
+    if id == "custom" {
+        // a whoop or an open-prop quad, scaled to the frame
+        let f = crate::builder::frame(&build.frame);
+        let (base, scale) = if f.ducted { ("meteor75", f.arm / 0.0265) } else { ("5inch", f.arm / 0.078) };
+        parent.spawn((Transform::from_scale(Vec3::splat(scale)), Visibility::default())).with_children(|p| spawn_model(base, build, p, meshes, mats, blades));
+        return;
+    }
     match id {
         "5inch" => five_inch_model(parent, meshes, mats, blades),
         "dolphin" => dolphin_model(parent, meshes, mats, blades),

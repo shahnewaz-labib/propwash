@@ -201,16 +201,18 @@ fn spawn_quad(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
 ) {
-    if built.as_deref() == Some(cfg.drone.as_str()) {
+    // (the custom build's model depends on its frame)
+    let key = format!("{}:{}", cfg.drone, cfg.build.frame);
+    if built.as_deref() == Some(key.as_str()) {
         return;
     }
-    *built = Some(cfg.drone.clone());
+    *built = Some(key);
     for e in &old {
         commands.entity(e).despawn();
     }
     commands
         .spawn((Quad, Transform::default(), Visibility::Hidden))
-        .with_children(|p| crate::drones::spawn_model(&cfg.drone, p, &mut meshes, &mut mats, false));
+        .with_children(|p| crate::drones::spawn_model(&cfg.drone, &cfg.build, p, &mut meshes, &mut mats, false));
 }
 
 /// Integrate one physics tick.
@@ -640,6 +642,15 @@ fn highlight_next_gate(
     }
 }
 
+/// Test helpers other modules' tests use.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    /// Full roll from a hover: (ms to 90% of `target` deg/s, overshoot %).
+    pub fn step_response(cfg: &crate::config::Config, target: f32) -> (f32, f32) {
+        super::tests::step_response(cfg, crate::input::Sticks { roll: 1.0, throttle: 0.4, ..Default::default() }, 2, target)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -820,7 +831,7 @@ mod tests {
     }
 
     /// Step response of one axis: (ms to reach 90% of target, overshoot %).
-    fn step_response(cfg: &Config, sticks: Sticks, axis: usize, target_dps: f32) -> (f32, f32) {
+    pub(super) fn step_response(cfg: &Config, sticks: Sticks, axis: usize, target_dps: f32) -> (f32, f32) {
         let mut q = armed(cfg);
         q.pos.y = 50.0;
         let mut s = sticks;

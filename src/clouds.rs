@@ -37,7 +37,7 @@ use bevy::render::{
 use bevy::light::DirectionalLightTexture;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::shader::ShaderDefVal;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 // ---------------------------------------------------------------------------
@@ -45,7 +45,7 @@ use std::collections::HashMap;
 // ---------------------------------------------------------------------------
 
 /// `[clouds]` in a map file.
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(default)]
 pub struct CloudsDef {
     /// Wind at cloud level, m/s (x = east, y = south / +z): the clouds drift with it. Left out:
@@ -71,7 +71,7 @@ impl Default for CloudsDef {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(default)]
 pub struct LayerDef {
     /// "cumulus", "stratocumulus", "altocumulus", "stratus", "altostratus" or "cirrus".

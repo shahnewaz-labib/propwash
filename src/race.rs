@@ -358,9 +358,10 @@ fn run(
     mut boxes: Query<(&Children, &mut Visibility, Has<Clock>, Has<Centre>), Or<(With<Clock>, With<Centre>, With<Popup>)>>,
     mut texts: Query<(&mut Text, &mut TextColor)>,
     playback: Res<crate::playback::Playback>,
+    editor: Res<crate::editor::Editor>,
 ) {
-    // a replay has the screen (and the race is paused with the sim)
-    if playback.active {
+    // a replay or the editor has the screen (and the race is paused with the sim)
+    if playback.active || editor.active {
         for (_, mut vis, ..) in &mut boxes {
             *vis = Visibility::Hidden;
         }

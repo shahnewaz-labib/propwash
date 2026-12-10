@@ -108,9 +108,10 @@ fn read_input(
     menu: Option<Res<crate::settings::MenuOpen>>,
     setup: Option<Res<crate::calibrate::RadioSetup>>,
     playback: Option<Res<crate::playback::Playback>>,
+    editor: Option<Res<crate::editor::Editor>>,
 ) {
-    // a replay has the keyboard (and the sim is paused)
-    if playback.is_some_and(|p| p.active) {
+    // a replay or the map editor has the keyboard (and the sim is paused)
+    if playback.is_some_and(|p| p.active) || editor.is_some_and(|e| e.active) {
         return;
     }
     // the radio setup screen has the sticks: nothing flies (and nothing arms)

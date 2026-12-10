@@ -9,6 +9,7 @@ mod clouds;
 mod config;
 mod daylight;
 mod drones;
+mod editor;
 mod geom;
 mod hills;
 mod hills_render;
@@ -120,7 +121,8 @@ fn main() {
     // --lesson <n> starts a training lesson
     let lesson = args.iter().position(|a| a == "--lesson").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<usize>().ok()).map(|n| n.clamp(1, training::LESSONS.len()) - 1);
     // --fly skips the main menu
-    let fly = args.iter().any(|a| a == "--fly") || replay.is_some() || lesson.is_some();
+    let edit = args.iter().any(|a| a == "--edit");
+    let fly = args.iter().any(|a| a == "--fly") || replay.is_some() || lesson.is_some() || edit;
     let start = if tour.is_some() || bench.is_some() || fly { menu::AppState::Loading } else { menu::AppState::Menu };
     app
         // Radios are read through our own gilrs instance (radio.rs), which handles hotplug.
@@ -144,7 +146,7 @@ fn main() {
         .insert_resource(cfg)
         .add_plugins((radio::RadioPlugin, input::InputPlugin, world::WorldPlugin, quad::QuadPlugin, hud::HudPlugin, osd::OsdPlugin, video::VideoPlugin, sound::SoundPlugin))
         .insert_state(start)
-        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin, clouds::CloudsPlugin, menu::MenuPlugin, air::AirPlugin, loading::LoadingPlugin, blur::BlurPlugin, calibrate::CalibratePlugin, race::RacePlugin, playback::PlaybackPlugin, daylight::DaylightPlugin, training::TrainingPlugin))
+        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin, clouds::CloudsPlugin, menu::MenuPlugin, air::AirPlugin, loading::LoadingPlugin, blur::BlurPlugin, calibrate::CalibratePlugin, race::RacePlugin, playback::PlaybackPlugin, daylight::DaylightPlugin, training::TrainingPlugin, editor::EditorPlugin))
         .add_plugins((bevy::post_process::auto_exposure::AutoExposurePlugin, quality::QualityPlugin))
         .add_plugins(fps_logging);
     if let Some(t) = tour {
@@ -155,6 +157,9 @@ fn main() {
             app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
         }
         app.insert_resource(b).add_plugins(bench::BenchPlugin);
+    }
+    if edit {
+        app.world_mut().resource_mut::<editor::Editor>().open_on_start = true;
     }
     if let Some(i) = lesson {
         let world = app.world_mut();

@@ -16,11 +16,11 @@
 
 use crate::quad::{next_noise, QuadState};
 use bevy::prelude::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// `[wind]` in a map file.
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(default)]
 pub struct WindDef {
     /// Wind speed (m/s) 10 m above the ground.

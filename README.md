@@ -84,6 +84,12 @@ Ocean Shore are small outdoor maps, and Freestyle Spot is a bando, a tower dive,
 goalposts and gaps for 3" to 5" quads. Black Sea Hills, Kobuleti Beach, Cumulus Hills and
 Javakheti Sunset are kilometres of terrain and clouds for the plane.
 
+**Map editor (F4 in flight, or `--edit --map maps/x.toml`):** fly a free camera (WASD, R/F,
+right mouse to look), click to select, arrows and PgUp/PgDn to move, Q/E to turn, `[ ]` `; '`
+`, .` to resize, M for the material; N/Y/B add a box, cylinder or gate, P moves the launch,
+Ctrl+Z undoes and Ctrl+S saves. Terrain maps aren't editable here. Saving rewrites the file
+(the header comment is kept).
+
 Maps are TOML files in `maps/` and rebuild live when you save one. The format is documented in
 [`maps/README.md`](maps/README.md).
 

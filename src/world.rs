@@ -12,7 +12,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::Lightmap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const BUILTIN_MAP: &str = include_str!("../maps/house.toml");
@@ -47,7 +47,7 @@ impl Default for MapInfo {
 // Map file format
 // ---------------------------------------------------------------------------
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct MapFile {
     #[serde(default)]
     pub name: String,
@@ -109,7 +109,7 @@ fn default_ao() -> f32 {
     0.5
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct SunDef {
     /// Degrees above the horizon.
     pub elevation: f32,
@@ -166,7 +166,7 @@ pub fn move_sun(time: Res<Time>, motion: Option<ResMut<SunMotion>>, mut sun: Que
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct MatDef {
     #[serde(default)]
     pub texture: String,
@@ -192,7 +192,7 @@ fn white3() -> [f32; 3] {
     [1.0; 3]
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct LightDef {
     pub pos: [f32; 3],
     pub intensity: f32,
@@ -225,28 +225,39 @@ fn repeats(r: &Repeat) -> impl Iterator<Item = Vec3> + '_ {
 
 /// A box: either `min`/`max` corners, or `center`/`size`. `yaw`/`pitch`/`roll` (degrees)
 /// rotate it about its centre - pitch makes ramps.
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct BoxDef {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub min: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub center: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<[f32; 3]>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub yaw: f32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub pitch: f32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub roll: f32,
     pub mat: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Repeat,
     /// Heights are above the ground under each copy (terrain maps).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub agl: bool,
 }
 
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 impl BoxDef {
-    fn solids(&self, ground: Option<&crate::terrain::Terrain>) -> Result<Vec<Solid>, String> {
+    pub(crate) fn solids(&self, ground: Option<&crate::terrain::Terrain>) -> Result<Vec<Solid>, String> {
         let (c, half) = match (self.min, self.max, self.center, self.size) {
             (Some(a), Some(b), _, _) => {
                 let (a, b) = (Vec3::from(a), Vec3::from(b));
@@ -261,19 +272,22 @@ impl BoxDef {
 }
 
 /// A cylinder standing on `base` (bottom centre), or lying along X/Z from `base` with `axis`.
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct CylDef {
     pub base: [f32; 3],
     pub radius: f32,
     #[serde(alias = "length")]
     pub height: f32,
-    #[serde(default = "axis_y")]
+    #[serde(default = "axis_y", skip_serializing_if = "is_y")]
     pub axis: String,
     pub mat: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Repeat,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub agl: bool,
+}
+fn is_y(a: &String) -> bool {
+    a.eq_ignore_ascii_case("y")
 }
 fn axis_y() -> String {
     "y".into()
@@ -288,7 +302,7 @@ fn lift(p: Vec3, agl: bool, ground: Option<&crate::terrain::Terrain>) -> Vec3 {
 }
 
 impl CylDef {
-    fn solids(&self, ground: Option<&crate::terrain::Terrain>) -> Vec<Solid> {
+    pub(crate) fn solids(&self, ground: Option<&crate::terrain::Terrain>) -> Vec<Solid> {
         let (dir, rot) = match self.axis.as_str() {
             "x" | "X" => (Vec3::X, Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)),
             "z" | "Z" => (Vec3::Z, Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
@@ -309,12 +323,12 @@ impl CylDef {
 /// A gate. `facing` = the axis you fly along through it: "z" (default), "x", or "y" for a
 /// horizontal dive gate. `yaw` turns it further (degrees). `shape` = "square" or "hoop"
 /// (size = [width, height]; a hoop is round when both are equal).
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct GateDef {
     pub center: [f32; 3],
     #[serde(default = "axis_z")]
     pub facing: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub yaw: f32,
     pub size: [f32; 2],
     #[serde(default = "solid")]
@@ -322,10 +336,10 @@ pub struct GateDef {
     #[serde(default = "square")]
     pub shape: String,
     /// Points the racing line passes on the way to this gate (used by the `--tour` camera).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<[f32; 3]>,
     /// The centre height (and via heights) are above the ground (terrain maps).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub agl: bool,
 }
 fn axis_z() -> String {
@@ -551,12 +565,18 @@ pub fn unload(commands: &mut Commands, q: &Query<Entity, Or<(With<MapEntity>, Wi
     commands.insert_resource(Colliders::default());
 }
 
-pub fn spawn_map(
+pub fn spawn_map(map: &MapFile, commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) {
+    spawn_map_with(map, commands, meshes, mats, images, true);
+}
+
+/// `bake = false`: no lightmap, lit live instead (the editor's quick preview).
+pub fn spawn_map_with(
     map: &MapFile,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     mats: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
+    bake: bool,
 ) {
     let t0 = std::time::Instant::now();
     let v3 = |a: [f32; 3]| Vec3::from(a);
@@ -583,7 +603,7 @@ pub fn spawn_map(
     let ac = map.ambient_color;
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(ac[0], ac[1], ac[2]),
-        brightness: if realtime { 0.0 } else { map.ambient },
+        brightness: if realtime { 0.0 } else if bake { map.ambient } else { map.ambient * 0.6 },
         // ambient is baked into the lightmap for static geometry (atmosphere maps light the
         // scene from the sky instead)
         affects_lightmapped_meshes: false,
@@ -678,7 +698,8 @@ pub fn spawn_map(
     let sun = map.sun.as_ref().map(|s| BakeSun { dir: s.dir(), lux: s.illuminance, color: v3(s.color) });
     let settings = BakeSettings { ambient: v3(map.ambient_color) * map.ambient, density: map.lightmap_density, ao_distance: map.ao_distance };
     let face_list: Vec<Face> = faces.iter().map(|(_, f)| *f).collect();
-    let baked = if realtime {
+    let unbaked = realtime || !bake;
+    let baked = if unbaked {
         bake::Baked { image: Image::default(), uv: vec![(Vec2::ZERO, Vec2::ZERO); face_list.len()], texels: 0 }
     } else {
         bake::bake(&face_list, &colliders, &lights, sun.as_ref(), &settings)
@@ -703,7 +724,7 @@ pub fn spawn_map(
     for (mat, b) in builders {
         let handle = mat_handles.get(&mat).map_or(fallback.clone(), |m| m.0.clone());
         let mut e = commands.spawn((MapEntity, Mesh3d(meshes.add(b.build())), MeshMaterial3d(handle), Transform::IDENTITY));
-        if !realtime {
+        if !unbaked {
             e.insert(Lightmap { image: lightmap.clone(), uv_rect: Rect::new(0.0, 0.0, 1.0, 1.0), bicubic_sampling: false });
         }
     }
@@ -1071,6 +1092,33 @@ fn cardboard_texture() -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the editor writes back reads in as the same map (maps without terrain).
+    #[test]
+    fn maps_survive_a_save_and_load() {
+        for e in std::fs::read_dir("maps").unwrap().flatten() {
+            let p = e.path().to_string_lossy().into_owned();
+            if !p.ends_with(".toml") {
+                continue;
+            }
+            let map = parse_map_file(&p).unwrap();
+            if map.terrain.is_some() {
+                continue;
+            }
+            let text = toml::to_string_pretty(&map).unwrap_or_else(|e| panic!("{p}: {e}"));
+            let back: MapFile = toml::from_str(&text).unwrap_or_else(|e| panic!("{p}: {e}\n{text}"));
+            let (a, b) = (map.solids().unwrap(), back.solids().unwrap());
+            assert_eq!(a.len(), b.len(), "{p}");
+            for ((x, m), (y, n)) in a.iter().zip(&b) {
+                assert!(m == n && (x.center - y.center).length() < 1e-4 && (x.half - y.half).length() < 1e-4 && x.rot.angle_between(y.rot) < 1e-3, "{p}: {m} {:?} {:?} {:?} / {n} {:?} {:?} {:?}", x.center, x.half, x.rot, y.center, y.half, y.rot);
+            }
+            assert_eq!(map.gates.len(), back.gates.len());
+            assert_eq!(map.materials.len(), back.materials.len());
+            assert_eq!(map.light.len(), back.light.len());
+            assert_eq!((map.spawn, map.spawn_yaw, map.pilot), (back.spawn, back.spawn_yaw, back.pilot));
+            println!("{p}: {} solids, {} bytes", a.len(), text.len());
+        }
+    }
 
     /// Every map in maps/ parses, and its spawn, pilot and gates are not stuck inside geometry.
     #[test]

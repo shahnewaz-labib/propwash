@@ -171,9 +171,10 @@ pub(crate) fn menu_input(
     mut vtime: ResMut<Time<Virtual>>,
     mut text: Query<(&mut Text, &mut Visibility), With<MenuText>>,
     playback: Option<Res<crate::playback::Playback>>,
+    editor: Option<Res<crate::editor::Editor>>,
 ) {
-    // (during a replay Esc leaves the replay)
-    let flying = *state.get() == crate::menu::AppState::Flying && !playback.is_some_and(|p| p.active);
+    // (during a replay Esc leaves the replay; the editor has the keys)
+    let flying = *state.get() == crate::menu::AppState::Flying && !playback.is_some_and(|p| p.active) && !editor.is_some_and(|e| e.active);
     if std::mem::take(&mut save_req.0) {
         save(&cfg, &mut watch);
     }

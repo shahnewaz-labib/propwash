@@ -14,7 +14,7 @@ use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat};
 use bevy::shader::ShaderRef;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
@@ -22,7 +22,7 @@ use std::sync::Arc;
 // ---------------------------------------------------------------------------
 
 /// `[terrain]`: a coastline. The sea is towards -Z, land rises towards +Z.
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(default)]
 pub struct TerrainDef {
     /// "coast" (this file) or "hills" (hills.rs: a whole stretch of coast with hills, rivers,
@@ -84,7 +84,7 @@ impl Default for TerrainDef {
 }
 
 /// A rock or sea stack: a craggy bump `height` m above the ground around it.
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct RockDef {
     pub at: [f32; 2],
     pub radius: f32,
@@ -92,7 +92,7 @@ pub struct RockDef {
 }
 
 /// `[atmosphere]`: physically based sky + real-time sun with shadows (instead of baked light).
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(default)]
 pub struct AtmosphereDef {
     /// Camera exposure (EV100). ~13-15 for full daylight.

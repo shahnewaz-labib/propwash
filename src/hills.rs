@@ -16,10 +16,10 @@
 
 use crate::terrain::{fbm, perlin, ridged, smoothstep};
 use bevy::prelude::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BinaryHeap, HashMap};
 
-#[derive(Deserialize, Clone, Debug, Hash)]
+#[derive(Deserialize, Serialize, Clone, Debug, Hash)]
 #[serde(default)]
 pub struct HillsDef {
     pub seed: u32,

@@ -307,6 +307,13 @@ pub struct HillsStream {
     tree_mat: Handle<StandardMaterial>,
 }
 
+impl HillsStream {
+    /// The terrain around the camera is built and nothing is waiting (for the loading screen).
+    pub fn settled(&self) -> bool {
+        !self.displayed.is_empty() && self.pending.is_empty() && self.tree_pending.is_empty()
+    }
+}
+
 fn spawn_chunk(commands: &mut Commands, meshes: &mut Assets<Mesh>, s: &HillsStream, k: Key, mesh: Mesh, top: f32) -> Entity {
     let mid = k.min(s.center) + Vec2::splat(k.size() * 0.5);
     let mut e = commands.spawn((
@@ -319,7 +326,7 @@ fn spawn_chunk(commands: &mut Commands, meshes: &mut Assets<Mesh>, s: &HillsStre
         Visibility::Hidden,
     ));
     // underwater, or so big (far) that its shadows would fall outside the cascades anyway
-    if top < -2.0 || k.size() > 2000.0 {
+    if top < -2.0 || k.size() > 2000.0 || crate::quality::DEV_NO_TERRAIN_SHADOWS.load(std::sync::atomic::Ordering::Relaxed) {
         e.insert(NotShadowCaster);
     }
     e.id()
@@ -857,7 +864,7 @@ fn spawn_tree_tile(commands: &mut Commands, meshes: &mut Assets<Mesh>, mat: &Han
     if let Some(m) = m {
         e.insert((Mesh3d(meshes.add(m)), MeshMaterial3d(mat.clone())));
     }
-    if !hi {
+    if !hi || crate::quality::DEV_NO_TREE_SHADOWS.load(std::sync::atomic::Ordering::Relaxed) {
         // far trees: their shadows would be a few texels of the last cascade anyway
         e.insert(NotShadowCaster);
     }
@@ -912,6 +919,30 @@ impl Builder {
         self.quad(b, f, g, cc, color); // +x
         self.quad(e, a, d, h, color); // -x
         self.quad(d, cc, g, h, top_color); // top
+    }
+    /// Split into square tiles (by each triangle's centre; `origin` = where this builder's
+    /// positions are measured from): one long mesh (a viaduct, the sea front) is drawn whole
+    /// into every shadow cascade it touches, tiles only where they are. Returns each tile's
+    /// origin and builder.
+    fn split(self, origin: Vec3, tile: f32) -> Vec<(Vec3, Builder)> {
+        let mut out: HashMap<(i32, i32), (Builder, HashMap<u32, u32>)> = HashMap::new();
+        for t in self.idx.chunks_exact(3) {
+            let c = (Vec3::from(self.pos[t[0] as usize]) + Vec3::from(self.pos[t[1] as usize]) + Vec3::from(self.pos[t[2] as usize])) / 3.0 + origin;
+            let key = ((c.x / tile).floor() as i32, (c.z / tile).floor() as i32);
+            let shift = origin - Vec3::new(key.0 as f32 * tile, 0.0, key.1 as f32 * tile);
+            let (b, remap) = out.entry(key).or_default();
+            for &i in t {
+                let j = *remap.entry(i).or_insert_with(|| {
+                    b.pos.push((Vec3::from(self.pos[i as usize]) + shift).to_array());
+                    b.nrm.push(self.nrm[i as usize]);
+                    b.col.push(self.col[i as usize]);
+                    b.uv.push(self.uv[i as usize]);
+                    b.pos.len() as u32 - 1
+                });
+                b.idx.push(j);
+            }
+        }
+        out.into_iter().map(|(k, (b, _))| (Vec3::new(k.0 as f32 * tile, 0.0, k.1 as f32 * tile), b)).collect()
     }
     fn mesh(self) -> Option<Mesh> {
         if self.idx.is_empty() {
@@ -1029,31 +1060,35 @@ fn spawn_static(
 ) {
     let vc = mats.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.8, reflectance: 0.3, ..default() });
 
-    // houses, merged per 1 km tile
+    // houses, merged per 250 m tile: small enough that each shadow cascade (the nearest is a few
+    // tens of metres across) only draws the houses actually in it, not a whole square kilometre
+    const TILE: f32 = 250.0;
     let mut tiles: HashMap<(i32, i32), Builder> = HashMap::new();
     for o in &h.houses {
-        let t = ((o.pos.x / 1000.0).floor() as i32, (o.pos.z / 1000.0).floor() as i32);
-        let origin = Vec3::new(t.0 as f32 * 1000.0, 0.0, t.1 as f32 * 1000.0);
+        let t = ((o.pos.x / TILE).floor() as i32, (o.pos.z / TILE).floor() as i32);
+        let origin = Vec3::new(t.0 as f32 * TILE, 0.0, t.1 as f32 * TILE);
         house(tiles.entry(t).or_default(), h, o, origin);
     }
-    // a resort's sea front and stone pines (per 1 km tile too)
+    // a resort's sea front and stone pines (per tile too)
     if let Some(rs) = &h.resort {
         for (k, (base, ht)) in rs.pines.iter().enumerate() {
-            let t = ((base.x / 1000.0).floor() as i32, (base.z / 1000.0).floor() as i32);
-            let origin = Vec3::new(t.0 as f32 * 1000.0, 0.0, t.1 as f32 * 1000.0);
+            let t = ((base.x / TILE).floor() as i32, (base.z / TILE).floor() as i32);
+            let origin = Vec3::new(t.0 as f32 * TILE, 0.0, t.1 as f32 * TILE);
             pine(tiles.entry(t).or_default(), *base - origin, *ht, k as u32);
         }
         let mut front = Builder::default();
         let o = Vec3::new(h.coast_x(rs.z0), 0.0, rs.z0);
         resort_front(&mut front, h, o);
         gravel_heaps(&mut front, h, o);
-        if let Some(m) = front.mesh() {
-            commands.spawn((HillsEntity, crate::world::MapEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(vc.clone()), Transform::from_translation(o)));
+        for (to, part) in front.split(o, TILE) {
+            if let Some(m) = part.mesh() {
+                commands.spawn((HillsEntity, crate::world::MapEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(vc.clone()), Transform::from_translation(to)));
+            }
         }
     }
     for (t, b) in tiles {
         if let Some(m) = b.mesh() {
-            commands.spawn((HillsEntity, crate::world::MapEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(vc.clone()), Transform::from_xyz(t.0 as f32 * 1000.0, 0.0, t.1 as f32 * 1000.0)));
+            commands.spawn((HillsEntity, crate::world::MapEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(vc.clone()), Transform::from_xyz(t.0 as f32 * TILE, 0.0, t.1 as f32 * TILE)));
         }
     }
 
@@ -1145,8 +1180,10 @@ fn spawn_static(
         if let Some(m) = b.mesh() {
             commands.spawn((HillsEntity, crate::world::MapEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(road_mat.clone()), Transform::from_translation(o), NotShadowCaster));
         }
-        if let Some(m) = bridge.mesh() {
-            commands.spawn((HillsEntity, crate::world::MapEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(vc.clone()), Transform::from_translation(o)));
+        for (to, part) in bridge.split(o, 250.0) {
+            if let Some(m) = part.mesh() {
+                commands.spawn((HillsEntity, crate::world::MapEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(vc.clone()), Transform::from_translation(to)));
+            }
         }
     }
 

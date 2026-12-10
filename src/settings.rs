@@ -3,7 +3,7 @@
 
 use crate::config::{Config, CONFIG_PATH};
 use crate::video::VideoTarget;
-use crate::world::{load_map, parse_map_file, spawn_map, MapEntity};
+use crate::world::{parse_map_file, spawn_map, MapEntity};
 use bevy::prelude::*;
 use bevy::render::render_resource::Extent3d;
 use bevy::window::{PresentMode, PrimaryWindow};
@@ -270,6 +270,7 @@ fn apply_changes(
     mut window: Query<&mut Window, With<PrimaryWindow>>,
     mut watch: ResMut<Watch>,
     state: Res<State<crate::menu::AppState>>,
+    mut next_state: ResMut<NextState<crate::menu::AppState>>,
 ) {
     let flying = *state.get() == crate::menu::AppState::Flying;
     // The map file was edited: rebuild it (keep the current map if the edit has an error).
@@ -293,11 +294,8 @@ fn apply_changes(
         return;
     }
     if prev.map != cfg.map && flying {
-        for e in &map_entities {
-            commands.entity(e).despawn();
-        }
-        let map = load_map(&cfg.map);
-        spawn_map(&map, &mut commands, &mut meshes, &mut mats, &mut images);
+        // another map: through the loading screen
+        next_state.set(crate::menu::AppState::Loading);
     }
     if prev.video.target_size() != cfg.video.target_size() && !cfg.video.digital() {
         if let Some(mut img) = images.get_mut(&target.0) {

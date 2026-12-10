@@ -19,6 +19,8 @@
 //!   --baseline base.toml   compare with an earlier run: exit code 2 on a regression
 //!   --tolerance 10         % slower allowed before it counts as a regression
 //!   --max-p95 25           ms: a map whose 95th percentile frame is slower is "unplayable"
+//!   --gpu                  also time every render pass on the GPU (timestamp queries) and
+//!                          list where each map's frame goes
 //!
 //! With several maps, each one runs in a fresh process of its own (so memory doesn't pile up
 //! from map to map, and every map starts cold as it would from the menu); the parent merges
@@ -46,12 +48,18 @@ pub struct Bench {
     samples: Vec<f32>,
     path: Path,
     results: Vec<MapResult>,
+    /// --gpu: per render pass GPU time, summed over the measured frames (ms, frames).
+    pub gpu: bool,
+    gpu_acc: std::collections::BTreeMap<String, (f64, Option<bevy::platform::time::Instant>)>,
+    gpu_frames: u32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
-    /// Waiting for the map (by its MapInfo changing).
+    /// Waiting for the loading screen to finish (the map is then fully loaded).
     Loading,
+    /// Another map was asked for: waiting for the loading screen to start.
+    Switching,
     Warmup(f32),
     Measure(f32),
 }
@@ -81,6 +89,9 @@ pub struct MapResult {
     /// Share of frames slower than 16.7 ms (60 fps) and 33.3 ms (30 fps), %.
     pub over_16ms: f32,
     pub over_33ms: f32,
+    /// With --gpu: average GPU time per render pass (ms).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub gpu_ms: std::collections::BTreeMap<String, f32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -125,6 +136,9 @@ impl Bench {
             samples: Vec::new(),
             path: Path::None,
             results: Vec::new(),
+            gpu: args.iter().any(|a| a == "--gpu"),
+            gpu_acc: Default::default(),
+            gpu_frames: 0,
         })
     }
 
@@ -168,19 +182,26 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 }
 
 impl Path {
+    /// The tour's pose at time t (s), between its 1/60 s poses (frame times vary: picking the
+    /// nearest pose would judder), ping-ponged so a short course still fills the measuring time
+    /// without a jump.
+    fn pose(p: &[crate::tour::Pose], t: f32) -> Option<(Vec3, Quat)> {
+        let n = p.len();
+        if n == 0 {
+            return None;
+        }
+        let x = (t * 60.0).rem_euclid(2.0 * n as f32);
+        let x = if x < n as f32 { x } else { 2.0 * n as f32 - x };
+        let (i, f) = ((x as usize).min(n - 1), x.fract());
+        let (a, b) = (&p[i], &p[(i + 1).min(n - 1)]);
+        Some((a.pos.lerp(b.pos, f), a.rot.slerp(b.rot, f)))
+    }
+
     /// Position at time t (s) along the path.
     fn at(&self, t: f32) -> Option<Vec3> {
         match self {
             Path::None => None,
-            Path::Poses(p) => {
-                if p.is_empty() {
-                    return None;
-                }
-                let n = p.len();
-                // ping-pong so a short course still fills the measuring time without a jump
-                let k = (t * 60.0) as usize % (2 * n);
-                Some(p[if k < n { k } else { 2 * n - 1 - k }].pos)
-            }
+            Path::Poses(p) => Path::pose(p, t).map(|(pos, _)| pos),
             Path::Eight { centre, yaw, radius, climb, period, terrain } => {
                 let u = (t / period).fract();
                 let a = u * std::f32::consts::TAU;
@@ -207,14 +228,12 @@ fn drive(time: Res<Time<Real>>, bench: Res<Bench>, mut q: ResMut<QuadState>, mut
     let t = match bench.phase {
         Phase::Measure(start) => time.elapsed_secs() - start,
         Phase::Warmup(_) => 0.0,
-        Phase::Loading => return,
+        Phase::Loading | Phase::Switching => return,
     };
     let (Some(p0), Some(p1)) = (bench.path.at(t), bench.path.at(t + 0.25)) else { return };
     let dir = (p1 - p0).normalize_or(Vec3::NEG_Z);
     let rot = if let Path::Poses(p) = &bench.path {
-        let n = p.len();
-        let k = (t * 60.0) as usize % (2 * n);
-        p[if k < n { k } else { 2 * n - 1 - k }].rot
+        Path::pose(p, t).map_or(Quat::IDENTITY, |(_, r)| r)
     } else {
         Transform::default().looking_to(dir, Vec3::Y).rotation
     };
@@ -223,7 +242,9 @@ fn drive(time: Res<Time<Real>>, bench: Res<Bench>, mut q: ResMut<QuadState>, mut
     q.vel = (p1 - p0) * 4.0;
     q.rot = rot;
     q.armed = false;
-    map.pilot = p0 + Vec3::new(1.5, 0.5, 1.5);
+    // (without marking the map changed: that means "a new map" to the reset, which would put
+    // the quad back on the launch every frame and the picture would flick between the two)
+    map.bypass_change_detection().pilot = p0 + Vec3::new(1.5, 0.5, 1.5);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -237,12 +258,20 @@ fn progress(
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
     target: Res<crate::video::VideoTarget>,
     images: Res<Assets<Image>>,
+    diagnostics: Res<bevy::diagnostic::DiagnosticsStore>,
+    state: Res<State<crate::menu::AppState>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let now = time.elapsed_secs();
+    let flying = *state.get() == crate::menu::AppState::Flying;
     match bench.phase {
+        Phase::Switching => {
+            if !flying {
+                bench.phase = Phase::Loading;
+            }
+        }
         Phase::Loading => {
-            if !map.is_changed() {
+            if !flying {
                 return;
             }
             bench.path = match (&course, &colliders.1) {
@@ -265,10 +294,32 @@ fn progress(
         }
         Phase::Measure(start) => {
             bench.samples.push(time.delta_secs() * 1000.0);
+            if bench.gpu {
+                // each new measurement once (a pass that skips frames keeps its last value in
+                // the store); averaged over all measured frames = its cost per frame
+                bench.gpu_frames += 1;
+                for d in diagnostics.iter() {
+                    let path = d.path().as_str();
+                    if let (Some(name), Some(m)) = (path.strip_prefix("render/").and_then(|p| p.strip_suffix("/elapsed_gpu")), d.measurement()) {
+                        let e = bench.gpu_acc.entry(name.to_string()).or_insert((0.0, None));
+                        if e.1 != Some(m.time) {
+                            e.0 += m.value;
+                            e.1 = Some(m.time);
+                        }
+                    }
+                }
+            }
             if now - start < bench.seconds {
                 return;
             }
-            let r = stats(&bench.maps[bench.idx], &bench.samples, bench.seconds);
+            // (performance work: every frame's time, to line spikes up with the path)
+            if let Ok(path) = std::env::var("PROPWASH_BENCH_FRAMES") {
+                let csv: String = bench.samples.iter().map(|v| format!("{v:.3}\n")).collect();
+                let _ = std::fs::write(path, csv);
+            }
+            let mut r = stats(&bench.maps[bench.idx], &bench.samples, bench.seconds);
+            let frames = std::mem::take(&mut bench.gpu_frames).max(1) as f64;
+            r.gpu_ms = std::mem::take(&mut bench.gpu_acc).into_iter().map(|(k, (sum, _))| (k, (sum / frames) as f32)).collect();
             info!("bench: {}: {:.1} fps, median {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, worst {:.1} ms", r.name, r.fps, r.p50_ms, r.p95_ms, r.p99_ms, r.max_ms);
             // best of the repeats: each figure is the lowest any run got (background load only
             // ever makes things slower)
@@ -284,6 +335,7 @@ fn progress(
                         max_ms: b.max_ms.min(r.max_ms),
                         over_16ms: b.over_16ms.min(r.over_16ms),
                         over_33ms: b.over_33ms.min(r.over_33ms),
+                        gpu_ms: if r.p50_ms < b.p50_ms { r.gpu_ms.clone() } else { b.gpu_ms.clone() },
                         ..r
                     };
                 }
@@ -300,7 +352,7 @@ fn progress(
             bench.idx += 1;
             if bench.idx < bench.maps.len() {
                 cfg.map = bench.maps[bench.idx].clone();
-                bench.phase = Phase::Loading;
+                bench.phase = Phase::Switching;
                 return;
             }
             // done: write the report, compare, exit
@@ -430,6 +482,7 @@ fn stats(map: &str, samples: &[f32], seconds: f32) -> MapResult {
         max_ms: s.last().copied().unwrap_or(0.0),
         over_16ms: s.iter().filter(|&&v| v > 1000.0 / 60.0).count() as f32 / n * 100.0,
         over_33ms: s.iter().filter(|&&v| v > 1000.0 / 30.0).count() as f32 / n * 100.0,
+        gpu_ms: Default::default(),
     }
 }
 
@@ -485,6 +538,17 @@ fn summarize(report: &Report, baseline: Option<&str>, tolerance: f32, max_p95: f
             "{:<22} {:>7.1} {:>7.2}ms {:>7.2}ms {:>7.2}ms {:>7.1}ms {:>6.1}%  {}",
             r.name, r.fps, r.p50_ms, r.p95_ms, r.p99_ms, r.max_ms, r.over_16ms, notes.join("; ")
         );
+    }
+    // --gpu: where each map's GPU time goes (top-level passes; nested ones indented)
+    for r in report.maps.iter().filter(|r| !r.gpu_ms.is_empty()) {
+        let mut v: Vec<(&String, &f32)> = r.gpu_ms.iter().collect();
+        v.sort_by(|a, b| b.1.total_cmp(a.1));
+        let total: f32 = v.iter().filter(|(k, _)| !k.contains('/')).map(|(_, ms)| **ms).sum();
+        println!("{} GPU: {total:.2} ms in passes", r.name);
+        for (k, ms) in v.iter().filter(|(_, ms)| **ms >= 0.05) {
+            let depth = k.matches('/').count();
+            println!("  {:indent$}{:<40} {:>6.2} ms", "", k.rsplit('/').next().unwrap_or(k), ms, indent = depth * 2);
+        }
     }
     println!();
     failed

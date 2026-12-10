@@ -35,6 +35,7 @@ use bevy::render::{
     view::{ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarget, ViewUniformOffset, ViewUniforms},
 };
 use bevy::light::DirectionalLightTexture;
+use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::shader::ShaderDefVal;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -180,7 +181,8 @@ pub struct CloudUniform {
     /// world directions of the shadow map's x and y
     pub shadow_x: Vec4,
     pub shadow_y: Vec4,
-    /// x = frame number (for the jitter), y = march resolution divisor (1 = full, 2 = half)
+    /// x = frame number (for the jitter), y = march resolution divisor (1 = full, 2 = half),
+    /// z = interleave (2: each frame marches one texel of every 2x2, in turn; 1: all of them)
     pub frame: Vec4,
 }
 
@@ -197,7 +199,16 @@ pub struct CloudState {
     built: u32,
     /// The weather map on the CPU (for the thermals under the cumulus, see air.rs).
     pub weather: Option<std::sync::Arc<crate::air::Weather>>,
+    /// Cloud shadow map, built progressively: frames into the current cycle, the buffer being
+    /// built (the other one is shown) and the centre it is built around.
+    shadow_frame: u32,
+    shadow_back: usize,
+    shadow_centre: Vec3,
 }
+
+/// The cloud shadow map is rebuilt over this many frames (a slice of rows each), then swapped
+/// in: a sixth of the work every frame instead of a 5 ms spike every third.
+const SHADOW_SLICES: u32 = 6;
 
 impl CloudState {
     /// The clouds have been set up for this map generation.
@@ -239,12 +250,20 @@ pub struct CloudTextures {
     pub shape: Handle<Image>,
     pub detail: Handle<Image>,
     pub weather: Handle<Image>,
-    /// Sunlight transmitted through the clouds, top-down around the camera (R).
-    pub shadow: Handle<Image>,
+    /// Sunlight transmitted through the clouds, top-down around the camera (R): one shown, one
+    /// being built.
+    pub shadow: [Handle<Image>; 2],
 }
 
 #[derive(Resource, Clone, Default)]
-struct ExtractedCloudUniform(Option<CloudUniform>);
+struct ExtractedCloudUniform(Option<CloudUniform>, ShadowWork);
+
+/// This frame's slice of the cloud shadow map: which buffer, which slice.
+#[derive(Clone, Copy, Default)]
+struct ShadowWork {
+    target: usize,
+    slice: u32,
+}
 
 pub const SHADOW_RES: u32 = 1024;
 pub const SHADOW_HALF: f32 = 20_000.0;
@@ -262,7 +281,7 @@ impl Plugin for CloudsPlugin {
             let shape = images.add(shape);
             let detail = images.add(detail);
             let weather = images.add(weather_image(1, &[[0u8; 4]]));
-            let shadow = images.add(shadow_target());
+            let shadow = [images.add(shadow_target()), images.add(shadow_target())];
             CloudTextures { shape, detail, weather, shadow }
         };
         app.insert_resource(textures)
@@ -283,7 +302,10 @@ impl Plugin for CloudsPlugin {
 impl ExtractResource<RenderApp> for ExtractedCloudUniform {
     type Source = CloudState;
     fn extract_resource(source: &CloudState) -> Self {
-        ExtractedCloudUniform(source.def.as_ref().filter(|d| !d.layers.is_empty()).map(|_| source.uniform))
+        ExtractedCloudUniform(
+            source.def.as_ref().filter(|d| !d.layers.is_empty()).map(|_| source.uniform),
+            ShadowWork { target: source.shadow_back, slice: source.shadow_frame % SHADOW_SLICES },
+        )
     }
 }
 
@@ -608,20 +630,31 @@ fn update_clouds(
     let mut frame = (Vec3::X, Vec3::Y, Quat::IDENTITY);
     // the camera that matters most: the FPV one if it is drawing, else any
     let camp = cam.iter().find(|(_, c)| c.is_active).or(cam.iter().next()).map_or(Vec3::ZERO, |(g, _)| g.translation());
+    state.shadow_frame = state.shadow_frame.wrapping_add(1);
+    let new_cycle = state.shadow_frame % SHADOW_SLICES == 0;
     for (e, l, mut t, has) in &mut sun {
         let c = l.color.to_linear();
         sun_dir = t.back().as_vec3();
         sun_lux = Vec3::new(c.red, c.green, c.blue) * l.illuminance;
         frame = (t.rotation * Vec3::X, t.rotation * Vec3::Y, t.rotation);
         if def.shadows {
-            if !has {
-                commands.entity(e).insert(DirectionalLightTexture { image: textures.shadow.clone(), tiled: true });
-            }
-            // centre on the camera, snapped to texels in the light's plane so it doesn't crawl
+            // centred on the camera, snapped to texels in the light's plane so it doesn't crawl
             let texel = 2.0 * SHADOW_HALF / SHADOW_RES as f32;
             let local = t.rotation.inverse() * camp;
-            let snapped = Vec3::new((local.x / texel).round() * texel, (local.y / texel).round() * texel, local.z);
-            t.translation = t.rotation * snapped;
+            let snapped = t.rotation * Vec3::new((local.x / texel).round() * texel, (local.y / texel).round() * texel, local.z);
+            if new_cycle || !has {
+                // the map built over the last cycle is complete: show it, where it was built,
+                // and start the next one in the other buffer around the camera now
+                let done = state.shadow_back;
+                if has {
+                    t.translation = state.shadow_centre;
+                } else {
+                    t.translation = snapped;
+                }
+                commands.entity(e).insert(DirectionalLightTexture { image: textures.shadow[done].clone(), tiled: true });
+                state.shadow_back = 1 - done;
+                state.shadow_centre = snapped;
+            }
             t.scale = Vec3::splat(SHADOW_HALF);
         }
     }
@@ -651,6 +684,9 @@ fn update_clouds(
     u.frame.x = (u.frame.x + 1.0) % 1024.0;
     u.params = Vec4::new(80_000.0, def.visibility, quality.cloud_steps, if def.shadows { 1.0 } else { 0.0 });
     u.frame.y = if quality.clouds_full_res { 1.0 } else { 2.0 };
+    // at the normal quality only a quarter of the cloud texels are marched each frame; the
+    // temporal resolve fills in the rest from the reprojected history (4x cheaper march)
+    u.frame.z = if quality.cloud_interleave { 2.0 } else { 1.0 };
     let w = Vec2::from(def.wind()) * tsec;
     u.wind = Vec4::new(-w.x, -w.y, -w.x * 1.3, -w.y * 1.3);
     for (i, l) in def.layers.iter().take(3).enumerate() {
@@ -661,9 +697,8 @@ fn update_clouds(
         let stretch = if l.kind == "cirrus" { 5.0 } else { 1.0 };
         u.lc[i] = Vec4::new(stretch, def.wind()[1].atan2(def.wind()[0]), 0.0, 0.0);
     }
-    let texel = 2.0 * SHADOW_HALF / SHADOW_RES as f32;
-    let local = frame.2.inverse() * camp;
-    let centre = frame.2 * Vec3::new((local.x / texel).round() * texel, (local.y / texel).round() * texel, local.z);
+    let centre = state.shadow_centre;
+    let u = &mut state.uniform;
     u.shadow = centre.extend(SHADOW_HALF);
     u.shadow_x = frame.0.extend(0.0);
     u.shadow_y = frame.1.extend(0.0);
@@ -892,7 +927,7 @@ impl CloudsPipeline {
 /// A view's cloud images: this frame's march (colour + distance) and two history images that
 /// take turns being read and written.
 struct History {
-    size: (u32, u32),
+    size: (u32, u32, u32),
     cur: bevy::render::render_resource::TextureView,
     depth: bevy::render::render_resource::TextureView,
     hist: [bevy::render::render_resource::TextureView; 2],
@@ -905,8 +940,9 @@ struct History {
 struct CloudHistories(HashMap<Entity, History>);
 
 impl History {
-    fn new(device: &RenderDevice, w: u32, h: u32) -> Self {
-        let mk = |format, label| {
+    /// `w` x `h` = the resolved cloud image; the march writes one texel in `step` x `step`.
+    fn new(device: &RenderDevice, w: u32, h: u32, step: u32) -> Self {
+        let mk = |format, label, (w, h): (u32, u32)| {
             let t = device.create_texture(&bevy::render::render_resource::TextureDescriptor {
                 label: Some(label),
                 size: Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -920,11 +956,12 @@ impl History {
             let v = t.create_view(&bevy::render::render_resource::TextureViewDescriptor::default());
             (t, v)
         };
-        let (t0, cur) = mk(MARCH_FORMAT, "clouds_cur");
-        let (t1, depth) = mk(DEPTH_FORMAT, "clouds_depth");
-        let (t2, h0) = mk(MARCH_FORMAT, "clouds_hist0");
-        let (t3, h1) = mk(MARCH_FORMAT, "clouds_hist1");
-        Self { size: (w, h), cur, depth, hist: [h0, h1], _textures: vec![t0, t1, t2, t3], index: 0, prev: None }
+        let q = (w.div_ceil(step).max(1), h.div_ceil(step).max(1));
+        let (t0, cur) = mk(MARCH_FORMAT, "clouds_cur", q);
+        let (t1, depth) = mk(DEPTH_FORMAT, "clouds_depth", q);
+        let (t2, h0) = mk(MARCH_FORMAT, "clouds_hist0", (w, h));
+        let (t3, h1) = mk(MARCH_FORMAT, "clouds_hist1", (w, h));
+        Self { size: (w, h, step), cur, depth, hist: [h0, h1], _textures: vec![t0, t1, t2, t3], index: 0, prev: None }
     }
 }
 
@@ -991,9 +1028,10 @@ fn prepare_clouds(
         let Some(depth_view) = depth.attachment.depth_stencil_views().depth_only_view() else { continue };
         let div = (u.frame.y as u32).max(1);
         let (w, h) = (view.viewport.z.div_ceil(div).max(1), view.viewport.w.div_ceil(div).max(1));
-        let hist = histories.0.entry(e).or_insert_with(|| History::new(&device, w, h));
-        if hist.size != (w, h) {
-            *hist = History::new(&device, w, h);
+        let step = (u.frame.z as u32).max(1);
+        let hist = histories.0.entry(e).or_insert_with(|| History::new(&device, w, h, step));
+        if hist.size != (w, h, step) {
+            *hist = History::new(&device, w, h, step);
         }
         hist.index ^= 1;
         let (read, write) = (hist.index ^ 1, hist.index);
@@ -1004,7 +1042,8 @@ fn prepare_clouds(
         hist.prev = Some(clip_from_world);
         let mut rbuf = UniformBuffer::from(ResolveUniform {
             reproj: reproj.unwrap_or(Mat4::IDENTITY),
-            params: Vec4::new(if reproj.is_some() { 1.0 } else { 0.0 }, 0.14, 0.0, 0.0),
+            // (interleaved, each texel gets a fresh sample every 4th frame: a bigger share of it)
+            params: Vec4::new(if reproj.is_some() { 1.0 } else { 0.0 }, if step > 1 { 0.3 } else { 0.14 }, ((u.frame.x as u32) % 4) as f32, step as f32),
         });
         rbuf.write_buffer(&device, &queue);
         let Some(rb) = rbuf.binding() else { continue };
@@ -1061,6 +1100,9 @@ fn draw_clouds(view: ViewQuery<(&ViewTarget, &ViewUniformOffset, &CloudsBind)>, 
         resolve_target: None,
         ops: Operations { load: LoadOp::Clear(LinearRgba::new(0.0, 0.0, 0.0, 1.0).into()), store: StoreOp::Store },
     };
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(ctx.command_encoder(), "clouds_march");
     {
         // ray march at half resolution, with a jitter that changes every frame
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
@@ -1075,6 +1117,8 @@ fn draw_clouds(view: ViewQuery<(&ViewTarget, &ViewUniformOffset, &CloudsBind)>, 
         pass.set_bind_group(0, &bind.march, &[view_offset.offset]);
         pass.draw(0..3, 0..1);
     }
+    span.end(ctx.command_encoder());
+    let span = diagnostics.time_span(ctx.command_encoder(), "clouds_resolve_composite");
     {
         // blend with last frame's clouds, reprojected: the noise averages out
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
@@ -1101,6 +1145,8 @@ fn draw_clouds(view: ViewQuery<(&ViewTarget, &ViewUniformOffset, &CloudsBind)>, 
     pass.set_pipeline(composite);
     pass.set_bind_group(0, &bind.composite, &[view_offset.offset]);
     pass.draw(0..3, 0..1);
+    drop(pass);
+    span.end(ctx.command_encoder());
 }
 
 /// Once per frame (before the views draw): the cloud shadow map.
@@ -1113,16 +1159,12 @@ fn render_shadow_map(
     uniform: Res<ExtractedCloudUniform>,
     textures: Option<Res<CloudTextures>>,
     images: Res<RenderAssets<GpuImage>>,
-    mut frame: Local<u32>,
 ) {
     let (Some(u), Some(textures)) = (uniform.0, textures) else { return };
-    // the clouds drift slowly: a fresh shadow map every third frame is plenty
-    *frame += 1;
-    if *frame % 3 != 1 {
-        return;
-    }
+    // one slice of rows of the map being built (see SHADOW_SLICES)
+    let work = uniform.1;
     let (Some(shape), Some(detail), Some(weather), Some(shadow)) =
-        (images.get(&textures.shape), images.get(&textures.detail), images.get(&textures.weather), images.get(&textures.shadow))
+        (images.get(&textures.shape), images.get(&textures.detail), images.get(&textures.weather), images.get(&textures.shadow[work.target]))
     else {
         return;
     };
@@ -1144,13 +1186,16 @@ fn render_shadow_map(
                 view: &shadow.texture_view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: Operations { load: LoadOp::Clear(LinearRgba::WHITE.into()), store: StoreOp::Store },
+                ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
             })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        let rows = SHADOW_RES.div_ceil(SHADOW_SLICES);
+        let y0 = (work.slice * rows).min(SHADOW_RES);
+        pass.set_scissor_rect(0, y0, SHADOW_RES, rows.min(SHADOW_RES - y0));
         pass.set_pipeline(rp);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);

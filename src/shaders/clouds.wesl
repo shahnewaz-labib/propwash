@@ -242,7 +242,10 @@ fn light_od(p: vec3<f32>, li: u32, o: vec2<f32>, n: i32, dist: f32) -> f32 {
 fn main(in: FullscreenVertexOutput) -> MarchOut {
     // this pass runs at half resolution: each texel stands for the top left of its 2x2 full
     // resolution pixels (the composite pass knows that and matches depths)
-    let hp = floor(in.position.xy);
+    // interleaved: this frame marches one texel of every 2x2 block (they take turns)
+    let k = u32(cl.frame.x) % 4u;
+    let off = select(vec2<f32>(0.0), vec2<f32>(f32(k == 1u || k == 2u), f32(k == 1u || k == 3u)), cl.frame.z > 1.5);
+    let hp = floor(in.position.xy) * cl.frame.z + off;
     let fpix = hp * cl.frame.y;
     let uv = (fpix + 0.5) / view.viewport.zw;
 

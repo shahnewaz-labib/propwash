@@ -10,6 +10,8 @@ use bevy::prelude::*;
 pub enum AppState {
     #[default]
     Menu,
+    /// The loading screen (see loading.rs).
+    Loading,
     Flying,
 }
 
@@ -301,7 +303,7 @@ fn navigate(
     let d = right as i32 - left as i32;
     let enter = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
     match ITEMS[st.selected] {
-        Item::Fly if enter => next.set(AppState::Flying),
+        Item::Fly if enter => next.set(AppState::Loading),
         Item::Drone if d != 0 || enter => {
             let ids: Vec<&str> = drones::all().iter().map(|d| d.id).collect();
             let i = ids.iter().position(|id| *id == cfg.drone).unwrap_or(0) as i32;

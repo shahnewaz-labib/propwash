@@ -23,4 +23,6 @@ debug = false
 # Keep build output small (Bevy with debuginfo is several GB).
 [profile.release]
 debug = false
-strip = true
+# keep the symbol table (a few MB, no debuginfo) so `perf` can name functions without a
+# second build
+strip = false

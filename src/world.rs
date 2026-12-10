@@ -532,30 +532,23 @@ impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Colliders>()
             .init_resource::<MapInfo>()
-            .add_systems(OnEnter(crate::menu::AppState::Flying), build_world)
             .add_systems(Update, move_sun)
-            .add_systems(OnExit(crate::menu::AppState::Flying), unload_world);
+            .add_systems(OnEnter(crate::menu::AppState::Menu), unload_world);
     }
 }
 
 /// Back to the main menu: drop the map (and its terrain/sky) until the next FLY.
 fn unload_world(mut commands: Commands, q: Query<Entity, Or<(With<MapEntity>, With<crate::terrain::TerrainEntity>)>>) {
-    for e in &q {
+    unload(&mut commands, &q);
+}
+
+/// Despawn the current map (and its terrain/sky). Maps are built by the loading screen.
+pub fn unload(commands: &mut Commands, q: &Query<Entity, Or<(With<MapEntity>, With<crate::terrain::TerrainEntity>)>>) {
+    for e in q {
         commands.entity(e).despawn();
     }
     commands.insert_resource(crate::terrain::Outdoor::default());
     commands.insert_resource(Colliders::default());
-}
-
-fn build_world(
-    mut commands: Commands,
-    cfg: Res<crate::config::Config>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-) {
-    let map = load_map(&cfg.map);
-    spawn_map(&map, &mut commands, &mut meshes, &mut mats, &mut images);
 }
 
 pub fn spawn_map(

@@ -797,15 +797,16 @@ fn swell(time: Res<Time>, outdoor: Res<Outdoor>, mut q: Query<&mut Transform, Wi
 pub struct Sun(pub f32, pub f32);
 
 /// Shadow reach and map size follow the render quality.
-pub fn sun_quality(quality: Res<crate::quality::Quality>, mut map: ResMut<DirectionalLightShadowMap>, mut sun: Query<(Ref<Sun>, &mut bevy::light::CascadeShadowConfig)>) {
+pub fn sun_quality(quality: Res<crate::quality::Quality>, mut map: ResMut<DirectionalLightShadowMap>, mut sun: Query<(Ref<Sun>, &mut bevy::light::CascadeShadowConfig, &mut DirectionalLight)>) {
     let changed = quality.is_changed();
     if changed && map.size != quality.shadow_map as usize && map.size > 1024 {
         map.size = quality.shadow_map as usize;
     }
-    for (s, mut c) in &mut sun {
+    for (s, mut c, mut light) in &mut sun {
         if changed || s.is_added() {
+            light.shadow_maps_enabled = quality.cascades > 0;
             *c = CascadeShadowConfigBuilder {
-                num_cascades: 4,
+                num_cascades: quality.cascades.max(1) as usize,
                 minimum_distance: 0.05,
                 first_cascade_far_bound: s.0 * quality.shadow_distance.sqrt(),
                 maximum_distance: s.1 * quality.shadow_distance,
@@ -846,6 +847,15 @@ fn apply_sky_to_cameras(
     for (e, has, mut proj) in &mut cams {
         if let Some(a) = want {
             if !has {
+                match crate::quality::DEV_SHADOW_FILTER.load(std::sync::atomic::Ordering::Relaxed) {
+                    1 => {
+                        commands.entity(e).insert(bevy::light::ShadowFilteringMethod::Hardware2x2);
+                    }
+                    2 => {
+                        commands.entity(e).insert(bevy::light::ShadowFilteringMethod::Gaussian);
+                    }
+                    _ => {}
+                }
                 commands.entity(e).insert((
                     bevy::pbr::AtmosphereSettings::default(),
                     AtmosphereEnvironmentMapLight { intensity: a.sky_light, ..default() },

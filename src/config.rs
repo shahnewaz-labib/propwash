@@ -56,6 +56,9 @@ pub struct GoproConfig {
     /// Clouds marched at full resolution (instead of half), with this many steps.
     pub clouds_full_res: bool,
     pub cloud_steps: u32,
+    /// March a quarter of the cloud pixels each frame (taking turns) and rebuild the rest from
+    /// the previous frames: the same sharp clouds for a quarter of the cost.
+    pub cloud_interleave: bool,
     /// Show the OSD anyway.
     pub osd: bool,
 }
@@ -75,6 +78,7 @@ impl Default for GoproConfig {
             shadow_distance: 2.0,
             clouds_full_res: true,
             cloud_steps: 320,
+            cloud_interleave: true,
             osd: false,
         }
     }

@@ -19,7 +19,10 @@ cargo run --release -- --map maps/javakheti.toml  # sunset over a cloud deck on 
 
 The sim opens on a main menu (keyboard arrows + Enter, or the radio sticks):
 
-- **Fly** loads the map and puts you on the spawn point.
+- **Fly** loads the map and puts you on the spawn point. A loading screen covers the wait: the
+  terrain is generated on a thread of its own, and the screen stays up until the ground around
+  the launch has streamed in and the shaders have compiled, so the flight starts smooth.
+  Switching maps from the settings in flight goes through it too.
 - **Drone** picks the quad, shown turning on a turntable next to its spec sheet:
   - *BetaFPV Meteor75 Pro*: 1S 75 mm tiny whoop, 32 g, ducted props.
   - *5" Freestyle*: 6S, 2207 1950KV motors, 5.1" props, 650 g, about 10:1 thrust-to-weight. It
@@ -158,7 +161,7 @@ in a later version, they get merged into your existing file automatically.
 | `[angle]` | Tilt limit, levelling strength, start in angle mode |
 | `[camera]` | Uptilt and horizontal FOV |
 | `[video]` | `system` (`"analog"`, `"digital"` or `"gopro"`), render resolution, analog effects, fisheye, grain, VTX power, wall loss, `present_mode` (vsync by default, immediate, or mailbox: lower latency but it judders on some drivers), `fps_cap` |
-| `[gopro]` | GoPro mode quality: `render_scale` (1.5 × the window's pixels), `fov` (118) and `lens` (`"wide"`/`"linear"`), `stabilize`, `horizon_lock`, `motion_blur`, `msaa` (4), `detail` (1.6: how far full terrain/tree detail reaches), `shadow_map` (8192) and `shadow_distance` (2 × the map's), `clouds_full_res` and `cloud_steps` (320), `osd` (off) |
+| `[gopro]` | GoPro mode quality: `render_scale` (1.5 × the window's pixels), `fov` (118) and `lens` (`"wide"`/`"linear"`), `stabilize`, `horizon_lock`, `motion_blur`, `msaa` (4), `detail` (1.6: how far full terrain/tree detail reaches), `shadow_map` (8192) and `shadow_distance` (2 × the map's), `clouds_full_res` and `cloud_steps` (320), `cloud_interleave` (march a quarter of the cloud pixels each frame and rebuild the rest from the last frames: on), `osd` (off) |
 | `[sound]` | On/off (`enabled`, default off) and volume |
 | `[osd]` | Craft name, element positions on BF's 30×16 grid (spread over the 53×20 HD grid in digital mode), horizon, sidebars, crosshairs, stats, voltage warnings |
 
@@ -233,6 +236,8 @@ add `via` points to a gate (see the map format).
 
 | `src/clouds.rs` + `src/shaders/clouds*.wesl` | Volumetric clouds: weather map, ray march, temporal resolve, cloud shadows |
 | `src/air.rs` | Wind, gusts, thermals (under the cumulus, or blue) and ridge lift |
+| `src/blur.rs` + `src/shaders/blur.wesl` | Camera motion blur from depth and the last camera pose (no prepass) |
+| `src/loading.rs` | Loading screen: the map on a thread, then waiting for streaming and shaders |
 | `src/hills.rs` / `src/hills_render.rs` | Hills and plateau terrain: landform, erosion, rivers, roads, towns, resort, streaming |
 | `src/quality.rs` | Render quality (what GoPro mode turns up) |
 | `src/bench.rs` | `--bench` performance benchmark and regression check |
@@ -263,8 +268,37 @@ your own setup. Baselines belong to one machine: the report notes the GPU and re
 warns when they differ. Directly: `fpv-sim --bench out.toml [--maps ...] [--seconds 25]
 [--repeat 2] [--video digital] [--size 1920x1080] [--baseline base.toml]`.
 
+To keep the benchmark window out of the way, `PROPWASH_WM_CLASS=propwash-test` gives it its own
+X11 window class (otherwise `fpv-sim`) for a window manager rule to act on; in i3:
+`assign [class="^propwash-test$"] → workspace number 42` and `no_focus [class="^propwash-test$"]`.
+Compare like with like, though: on a hidden workspace the window is unmapped and presenting
+costs more (here ~1.5-3 ms a frame on the light maps), and tiled next to another window under a
+compositor the frame rate can get held to the monitor's 60 Hz. The saved baseline was measured
+on a hidden workspace.
+
 For a quick look while flying, `FPV_FPS=1` logs frame time and FPS once a second (F3 shows it
 on screen).
+
+Finding where the time goes:
+
+- `--gpu` times every render pass on the GPU (timestamp queries) and lists, per map, what each
+  costs per frame (a pass that only runs every few frames is averaged over all of them). The
+  shadow passes aren't timed by Bevy: measure them by switching shadows off (below).
+- `PROPWASH_QUALITY=key=value,...` overrides the render quality to see what a feature costs:
+  `cascades` (0 = no sun shadows), `shadow_map`, `shadow_distance`, `detail`, `cloud_steps`,
+  `clouds_full_res`, `cloud_interleave`, and for shadows only `tree_shadows=0`,
+  `terrain_shadows=0` and `shadow_filter=0` (hardware 2x2 instead of Gaussian).
+- `PROPWASH_BENCH_FRAMES=frames.csv` writes every measured frame's time, to line spikes up
+  with the path or spot a pattern (a spike every Nth frame is work done every Nth frame).
+- The release build keeps its symbol table, so `perf record -- fpv-sim --bench ...` names the
+  functions.
+
+The GPU is usually what limits a frame here (on the outdoor maps it's busy ~90% of the time),
+so check GPU numbers before CPU ones. Things that turned out to matter: work done every few
+frames shows up as spikes (spread it over the frames instead), long jobs on Bevy's async
+compute pool hold up shader compilation (one worker on a 4-core CPU: use a thread of your
+own), and merged meshes should be tiled small enough that a shadow cascade only draws what's
+in it.
 
 The OSD font (`assets/betaflight.mcm`) comes from
 [betaflight-configurator](https://github.com/betaflight/betaflight-configurator) (GPL-3.0).

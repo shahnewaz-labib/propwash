@@ -258,8 +258,9 @@ fn digital_freeze(
             }
         }
     }
-    // no FPV rendering on the main menu
-    let active = *state.get() == crate::menu::AppState::Flying;
+    // no FPV rendering on the main menu (but behind the loading screen, so the first frames of
+    // flight are ready: terrain streamed, shaders compiled)
+    let active = *state.get() != crate::menu::AppState::Menu;
     let sink = freeze.sink.get_or_insert_with(|| images.add(Image::new_target_texture(8, 8, TextureFormat::Rgba8UnormSrgb, None))).clone();
     for (mut c, mut rt) in &mut cam {
         if c.is_active != active {
@@ -332,7 +333,6 @@ fn digital_camera(
 ) {
     use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
     use bevy::post_process::bloom::Bloom;
-    use bevy::post_process::motion_blur::MotionBlur;
     use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
     let base = outdoor.atmosphere.as_ref().map_or(bevy::camera::Exposure::default().ev100, |a| a.exposure);
     let want = cfg.video.digital();
@@ -384,14 +384,14 @@ fn digital_camera(
             }
             if blur {
                 let (shutter, samples) = if gopro { (0.5, 4) } else { (0.35, 2) };
-                commands.entity(e).insert(MotionBlur { shutter_angle: shutter, samples });
+                commands.entity(e).insert(crate::blur::CameraBlur { shutter, samples });
             } else {
-                commands.entity(e).remove::<MotionBlur>();
+                commands.entity(e).remove::<crate::blur::CameraBlur>();
             }
             *applied = Some(key);
         } else if has_ae {
             let mut ec = commands.entity(e);
-            ec.remove::<(DigitalCam, Bloom, ContrastAdaptiveSharpening, MotionBlur)>().insert((ColorGrading::default(), Msaa::Sample4));
+            ec.remove::<(DigitalCam, Bloom, ContrastAdaptiveSharpening, crate::blur::CameraBlur)>().insert((ColorGrading::default(), Msaa::Sample4));
             if outdoor.atmosphere.is_none() {
                 ec.remove::<bevy::camera::Hdr>();
             }

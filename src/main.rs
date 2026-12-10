@@ -1,6 +1,7 @@
 mod air;
 mod bake;
 mod bench;
+mod blur;
 mod bfimport;
 mod clouds;
 mod config;
@@ -10,6 +11,7 @@ mod hills;
 mod hills_render;
 mod hud;
 mod input;
+mod loading;
 mod menu;
 mod osd;
 mod plane;
@@ -92,12 +94,15 @@ fn main() {
         window_size = Some(b.window_size());
     }
     let mut app = App::new();
-    let start = if tour.is_some() || bench.is_some() { menu::AppState::Flying } else { menu::AppState::Menu };
+    let start = if tour.is_some() || bench.is_some() { menu::AppState::Loading } else { menu::AppState::Menu };
     app
         // Radios are read through our own gilrs instance (radio.rs), which handles hotplug.
         .add_plugins(DefaultPlugins.build().disable::<bevy::gilrs::GilrsPlugin>().set(WindowPlugin {
             primary_window: Some(Window {
                 title: "fpv-sim".into(),
+                // the X11 window class (default "fpv-sim"): test runs set it so the window
+                // manager can put them out of the way
+                name: std::env::var("PROPWASH_WM_CLASS").ok().filter(|s| !s.is_empty()),
                 present_mode: settings::present_mode(&cfg.video.present_mode),
                 mode: WindowMode::Windowed,
                 resolution: window_size.map_or_else(default, |s| bevy::window::WindowResolution::new(s.x, s.y)),
@@ -112,13 +117,16 @@ fn main() {
         .insert_resource(cfg)
         .add_plugins((radio::RadioPlugin, input::InputPlugin, world::WorldPlugin, quad::QuadPlugin, hud::HudPlugin, osd::OsdPlugin, video::VideoPlugin, sound::SoundPlugin))
         .insert_state(start)
-        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin, clouds::CloudsPlugin, menu::MenuPlugin, air::AirPlugin))
+        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin, clouds::CloudsPlugin, menu::MenuPlugin, air::AirPlugin, loading::LoadingPlugin, blur::BlurPlugin))
         .add_plugins((bevy::post_process::auto_exposure::AutoExposurePlugin, quality::QualityPlugin))
         .add_plugins(fps_logging);
     if let Some(t) = tour {
         app.insert_resource(t).add_plugins(tour::TourPlugin);
     }
     if let Some(b) = bench {
+        if b.gpu {
+            app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
+        }
         app.insert_resource(b).add_plugins(bench::BenchPlugin);
     }
     if let AppExit::Error(code) = app.run() {

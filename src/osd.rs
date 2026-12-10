@@ -226,8 +226,21 @@ fn pos_of(cfg: &OsdConfig, name: &str) -> Option<(i32, i32)> {
     p.on.then_some((p.x, p.y))
 }
 
-fn update_link(cfg: Res<Config>, q: Res<QuadState>, colliders: Res<Colliders>, map: Res<MapInfo>, mut link: ResMut<Link>) {
+fn update_link(
+    time: Res<Time<Real>>,
+    cfg: Res<Config>,
+    q: Res<QuadState>,
+    colliders: Res<Colliders>,
+    map: Res<MapInfo>,
+    mut link: ResMut<Link>,
+    mut terrain_los: Local<(f32, Vec3, bool)>,
+) {
     let pilot = map.pilot;
+    // the terrain line of sight (up to 400 height samples) every 0.1 s or 5 m is plenty
+    let now = time.elapsed_secs();
+    if colliders.is_changed() || now - terrain_los.0 > 0.1 || terrain_los.1.distance_squared(q.pos) > 25.0 {
+        *terrain_los = (now, q.pos, colliders.1.as_ref().is_some_and(|t| t.segment_hits(pilot, q.pos)));
+    }
     let d = (q.pos - pilot).length().max(0.5);
     // Count walls / big furniture crossing the line of sight (thin gate bars and legs don't count).
     let walls = colliders
@@ -237,7 +250,7 @@ fn update_link(cfg: Res<Config>, q: Res<QuadState>, colliders: Res<Colliders>, m
         .filter(|b| b.segment_hits(pilot, q.pos))
         .count() as f32
         // a hill or dune between you and the quad blocks like a few walls
-        + colliders.1.as_ref().map_or(0.0, |t| if t.segment_hits(pilot, q.pos) { 3.0 } else { 0.0 });
+        + if terrain_los.2 { 3.0 } else { 0.0 };
     // Control link: an ELRS-class 2.4 GHz radio (~100 mW, -20 dBm at 1 m, good for 10+ km in the open)
     link.rssi_dbm = -20.0 - 20.0 * d.log10() - 9.0 * walls;
     // Video: VTX power - free-space loss at 5.8 GHz (47.7 dB @ 1 m) - walls. Analog stays clean

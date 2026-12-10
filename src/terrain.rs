@@ -640,6 +640,7 @@ pub struct Outdoor {
     pub terrain: Option<Arc<Terrain>>,
     pub atmosphere: Option<AtmosphereDef>,
     pub clouds: Option<crate::clouds::CloudsDef>,
+    pub wind: Option<crate::air::WindDef>,
     /// Bumped on every map (re)load so the terrain is rebuilt.
     pub generation: u32,
 }

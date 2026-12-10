@@ -13,7 +13,7 @@
 
 use crate::config::{Config, WingConfig};
 use crate::input::Sticks;
-use crate::quad::{next_noise, QuadState};
+use crate::quad::QuadState;
 use crate::world::Colliders;
 use bevy::prelude::*;
 
@@ -50,7 +50,7 @@ fn launch(q: &mut QuadState, w: &WingConfig) {
     q.launch = 0.0;
 }
 
-pub fn step(q: &mut QuadState, cfg: &Config, w: &WingConfig, sticks: &Sticks, colliders: &Colliders, dt: f32) {
+pub fn step(q: &mut QuadState, cfg: &Config, w: &WingConfig, sticks: &Sticks, colliders: &Colliders, air_field: &crate::air::Air, dt: f32) {
     let qc = &cfg.quad;
     q.prev_pos = q.pos;
 
@@ -70,13 +70,10 @@ pub fn step(q: &mut QuadState, cfg: &Config, w: &WingConfig, sticks: &Sticks, co
     q.turtle = false;
 
     // --- Air data ---
-    // Gusts: each axis is white noise through a slow low-pass (a few seconds), so the air moves.
-    let a_gust = (dt / 1.6).min(1.0);
-    for i in 0..3 {
-        let n = next_noise(&mut q.rng) * w.turbulence * (2.0 / a_gust).sqrt() * if i == 1 { 0.5 } else { 1.0 };
-        q.gust[i] += (n - q.gust[i]) * a_gust;
-    }
-    let air = q.vel - if q.held { Vec3::ZERO } else { q.gust };
+    // The wind, thermals and ridge lift where the plane is, plus gusts (light chop always, more
+    // in wind, around thermals and in the lee of hills). See air.rs.
+    crate::air::update(q, air_field, w.turbulence, dt);
+    let air = q.vel - q.wind - if q.held { Vec3::ZERO } else { q.gust };
     let vb = q.rot.inverse() * air;
     // aerospace body frame: u forward, v right, w down
     let (u, v, wd) = (-vb.z, vb.x, -vb.y);
@@ -116,7 +113,10 @@ pub fn step(q: &mut QuadState, cfg: &Config, w: &WingConfig, sticks: &Sticks, co
         let bank_rate = (wrap(bank_t - bank) * 3.5).clamp(-w.rates[0].to_radians(), w.rates[0].to_radians());
         // The pitch stick sets the climb angle (flight path), not the nose attitude: centred stick
         // is level flight at any speed, like INAV with its auto trim and altitude hold.
-        let gamma = if speed > 6.0 { (q.vel.y / q.vel.length().max(0.1)).clamp(-1.0, 1.0).asin() } else { pitch };
+        // (relative to the air mass, as an attitude-based angle mode effectively is: in a thermal
+        // the plane is carried up instead of being pushed nose down to hold its height)
+        let through_air = q.vel - q.wind;
+        let gamma = if speed > 6.0 { (through_air.y / through_air.length().max(0.1)).clamp(-1.0, 1.0).asin() } else { pitch };
         let pitch_rate = ((pitch_t - gamma) * 2.5).clamp(-w.rates[1].to_radians(), w.rates[1].to_radians());
         // coordinated turn: heading rate g tan(bank) / V, plus the rudder stick
         let turn = GRAVITY * bank.clamp(-1.2, 1.2).tan() / v_ctl * (bank.abs() < 1.6) as i32 as f32 + curve(sticks.yaw, w.rates[2]);
@@ -270,7 +270,7 @@ mod tests {
         let w = cfg.quad.wing.clone().unwrap();
         let none = Colliders(vec![], None);
         for _ in 0..(secs * PHYSICS_HZ as f32) as usize {
-            step(q, cfg, &w, &s, &none, 1.0 / PHYSICS_HZ as f32);
+            step(q, cfg, &w, &s, &none, &crate::air::Air::calm(), 1.0 / PHYSICS_HZ as f32);
         }
     }
 
@@ -393,7 +393,7 @@ mod map_probe {
             let t = k as f32 / PHYSICS_HZ as f32;
             s.arm_switch = t > 0.1;
             s.throttle = if t > 0.3 { 0.7 } else { 0.0 };
-            crate::quad::step(&mut q, &cfg, &s, &col, 1.0 / PHYSICS_HZ as f32);
+            crate::quad::step(&mut q, &cfg, &s, &col, &crate::air::Air::calm(), 1.0 / PHYSICS_HZ as f32);
             if k % 100 == 0 {
                 let g = map.ground.as_ref().unwrap().height(q.pos.x, q.pos.z);
                 println!("t {t:5.1} pos {:.1?} agl {:.2} vel {:.1?} air {:.1} held {} pitch {:.1}", q.pos, q.pos.y - g, q.vel, q.airspeed, q.held, euler(q.rot).1.to_degrees());

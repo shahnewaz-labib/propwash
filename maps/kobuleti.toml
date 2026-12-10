@@ -45,6 +45,15 @@ azimuth = 160.0             # south-south-east: a late-autumn morning
 illuminance = 115000.0
 color = [1.0, 0.95, 0.87]
 
+[wind]
+# the afternoon sea breeze blowing onshore: lift where it meets the hills behind the town, and a
+# few weak thermals over the warm plain
+speed = 4.5
+from = 275.0
+shear = 0.12
+thermals = 1.6
+thermal_top = 900.0
+
 [clouds]
 wind = [3.0, 0.5]
 visibility = 80000.0

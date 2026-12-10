@@ -91,6 +91,9 @@ pub struct MapFile {
     /// Volumetric cloud layers. See clouds.rs.
     #[serde(default)]
     pub clouds: Option<crate::clouds::CloudsDef>,
+    /// Wind, thermals and ridge lift. See air.rs.
+    #[serde(default)]
+    pub wind: Option<crate::air::WindDef>,
     /// Built from `terrain` when the map is loaded.
     #[serde(skip)]
     pub ground: Option<std::sync::Arc<crate::terrain::Terrain>>,
@@ -570,7 +573,14 @@ pub fn spawn_map(
     commands.insert_resource(crate::terrain::Outdoor {
         terrain: map.ground.clone(),
         atmosphere: map.atmosphere.clone(),
-        clouds: map.clouds.clone(),
+        clouds: map.clouds.clone().map(|mut c| {
+            // the clouds drift with the wind at their height
+            if let (None, Some(w)) = (c.wind, &map.wind) {
+                c.wind = Some(w.at(f32::MAX).into());
+            }
+            c
+        }),
+        wind: map.wind.clone(),
         generation: GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
     });
 

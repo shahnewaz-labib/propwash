@@ -352,3 +352,10 @@ facing = "x"
 shape = "hoop"
 size = [1.6, 1.6]
 agl = true
+
+[wind]
+# an onshore breeze off the sea: gusty near the ground, lift along the dunes and headlands
+speed = 4.0
+from = 0.0
+shear = 0.14
+gusts = 0.2

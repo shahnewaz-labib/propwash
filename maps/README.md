@@ -244,7 +244,7 @@ binding arrays; without it the clouds still render, unshadowed).
 
 ```toml
 [clouds]
-wind = [3.0, 1.0]         # m/s, x = east, y = south (+Z)
+wind = [3.0, 1.0]         # drift, m/s, x = east, y = south (+Z); left out: the [wind] aloft
 visibility = 60000.0      # how far you can see a cloud through the haze
 ambient = 1.0             # sky light on the clouds, and its tint
 ambient_color = [0.55, 0.7, 1.0]
@@ -271,6 +271,26 @@ Clouds cost a few milliseconds a frame (they're marched at half resolution and a
 frames). With `[atmosphere] auto_exposure = 2.0` the camera meters the scene like a real one,
 up to that many stops either side of `exposure`: handy at sunset, with bright cloud tops and a
 dark ground.
+
+### Wind, thermals and ridge lift
+
+```toml
+[wind]
+speed = 4.0               # m/s 10 m above the ground
+from = 270.0              # compass bearing it blows from (0 = north = -Z, 90 = east = +X)
+shear = 0.16              # how it grows with height: 0.11 sea, 0.16 open land, 0.25 rough hills
+mixed_top = 600.0         # height above the ground where it stops growing (m)
+gusts = 0.15              # turbulence as a fraction of the wind speed
+thermals = 3.0            # peak climb in a thermal with a high sun (m/s); 0 = none
+thermal_top = 1200.0      # without cumulus: how high the thermals go (m above the ground)
+thermal_spacing = 1600.0  # and how far apart they are (m)
+ridge = 1.0               # ridge lift multiplier
+```
+
+With a `cumulus` cloud layer, the thermals sit under the clouds (the first cumulus layer's base
+is their top). Without one they're blue thermals scattered on a grid. Both fade with a low sun.
+A map without `[wind]` has still air. A light foam wing like the Dolphin sinks about 1.7 m/s
+gliding and 2.4 m/s circling, so it needs `thermals` around 3 or more to climb.
 
 On terrain maps, the spawn height and the pilot's height are measured above the ground. Add
 `agl = true` to a box, cylinder or gate to measure its heights above the ground under it

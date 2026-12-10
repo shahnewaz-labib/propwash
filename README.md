@@ -107,8 +107,21 @@ Other keys:
   - Altitude above the launch point and, with GPS (the plane, or any outdoor map), INAV-style
     nav data: ground speed (GS), airspeed (AS, plane only), vertical speed, distance home with
     an arrow pointing to it, heading, and trip distance. The stats screen adds max distance and
-    trip. Each is an OSD element (`ground_speed`, `air_speed`, `vario`, `home`, `heading`,
-    `trip`) you can move or hide in `[osd.elements]`.
+    trip, and on maps with wind, the wind's speed with an arrow for where it blows. Each is an
+    OSD element (`ground_speed`, `air_speed`, `vario`, `home`, `heading`, `trip`, `wind`) you
+    can move or hide in `[osd.elements]`.
+- **Wind, thermals and ridge lift** (outdoor maps):
+  - Wind that grows with height above the ground, with gusts that get stronger in wind, around
+    thermals and in the lee of hills.
+  - Thermals under the cumulus clouds you can see. The lift is worked out from the same cloud
+    shapes the renderer draws, leaning upwind lower down (the way a real thermal drifts), with
+    sinking air between the clouds. Without cumulus there are "blue" thermals: invisible
+    columns that drift, grow and die, so you find them by watching the vario. Thermals follow
+    the sun (gone at sunset) and stay weak over the sea.
+  - Ridge lift where the wind meets a slope, and sink in the lee.
+  - The Dolphin can soar: circle in a strong thermal with the motor off and it climbs. Ground
+    speed and airspeed differ with the wind, and launching into the wind gets you flying
+    sooner. Quads drift in the wind too.
 - **Radio link:** RSSI and LQ from the same distance-and-walls model.
 - **Motor sound:** synthesized live from each motor's RPM. Each motor has a 3-blade buzz and a
   6-pole-pair motor whine, with flight-controller RPM jitter that makes the warble. On top of
@@ -219,6 +232,7 @@ add `via` points to a gate (see the map format).
 | `src/config.rs` | Settings and the Betaflight rate formulas |
 
 | `src/clouds.rs` + `src/shaders/clouds*.wesl` | Volumetric clouds: weather map, ray march, temporal resolve, cloud shadows |
+| `src/air.rs` | Wind, gusts, thermals (under the cumulus, or blue) and ridge lift |
 | `src/hills.rs` / `src/hills_render.rs` | Hills and plateau terrain: landform, erosion, rivers, roads, towns, resort, streaming |
 | `src/quality.rs` | Render quality (what GoPro mode turns up) |
 | `src/bench.rs` | `--bench` performance benchmark and regression check |

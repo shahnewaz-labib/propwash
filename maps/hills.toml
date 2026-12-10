@@ -28,3 +28,11 @@ elevation = 30.0
 azimuth = 120.0             # east-south-east: morning
 illuminance = 120000.0
 color = [1.0, 0.95, 0.86]
+
+[wind]
+# sea breeze and blue thermals (no cumulus marks them: find them by the vario)
+speed = 3.5
+from = 270.0
+shear = 0.18
+thermals = 2.5
+thermal_top = 1200.0

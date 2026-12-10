@@ -482,6 +482,19 @@ fn draw_osd(
             t.push(if dist < 5.0 { b' ' } else { arrow });
             g.raw(x, y, &t);
         }
+        // wind (an estimate on a real wing; here the true horizontal wind): an arrow for where
+        // it blows relative to the nose, and its speed
+        if let Some((x, y)) = el_gps("wind").filter(|_| outdoor.wind.is_some()) {
+            let w = Vec2::new(q.wind.x, q.wind.z);
+            let to = w.x.atan2(-w.y).to_degrees();
+            let rel = (to - heading).rem_euclid(360.0);
+            let arrow = sym::ARROW_SOUTH + ((8 - (rel / 22.5).round() as i32).rem_euclid(16)) as u8;
+            let mut t = b"W".to_vec();
+            t.push(if w.length() < 0.3 { b' ' } else { arrow });
+            t.extend_from_slice(format!("{:>2.0}", w.length() * 3.6).as_bytes());
+            t.push(sym::KPH);
+            g.raw(x, y, &t);
+        }
         if let Some((x, y)) = el_gps("trip") {
             let mut t = b"TR".to_vec();
             t.extend_from_slice(&dist_glyphs(st.trip));

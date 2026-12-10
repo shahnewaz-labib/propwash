@@ -45,6 +45,13 @@ descend = 0.18              # degrees a minute: sunset in an hour, then twilight
 illuminance = 120000.0
 color = [1.0, 0.97, 0.92]
 
+[wind]
+# a light evening breeze over the plateau; the last thermals fade as the sun goes down
+speed = 2.5
+from = 243.0
+thermals = 2.0
+thermal_top = 1000.0
+
 [clouds]
 wind = [2.0, -1.0]
 visibility = 90000.0

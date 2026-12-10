@@ -469,6 +469,7 @@ impl Default for OsdConfig {
             ("ground_speed", el(1, 4, true)),
             ("air_speed", el(1, 5, true)),
             ("trip", el(1, 6, true)),
+            ("wind", el(1, 7, true)),
             ("vario", el(22, 12, true)),
             ("home", el(11, 2, true)),
             ("heading", el(11, 3, true)),

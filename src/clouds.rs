@@ -47,8 +47,9 @@ use std::collections::HashMap;
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct CloudsDef {
-    /// Wind at cloud level, m/s (x = east, y = south / +z): the clouds drift with it.
-    pub wind: [f32; 2],
+    /// Wind at cloud level, m/s (x = east, y = south / +z): the clouds drift with it. Left out:
+    /// the map's `[wind]` at the cloud base (or a light breeze without one).
+    pub wind: Option<[f32; 2]>,
     /// How far you can see through the haze to a cloud (m).
     pub visibility: f32,
     /// Sky light on the clouds, relative to the default for the sun's height.
@@ -65,7 +66,7 @@ pub struct CloudsDef {
 
 impl Default for CloudsDef {
     fn default() -> Self {
-        Self { wind: [3.0, 1.0], visibility: 60_000.0, ambient: 1.0, ambient_color: [0.55, 0.7, 1.0], extent: 80_000.0, shadows: true, layers: Vec::new() }
+        Self { wind: None, visibility: 60_000.0, ambient: 1.0, ambient_color: [0.55, 0.7, 1.0], extent: 80_000.0, shadows: true, layers: Vec::new() }
     }
 }
 
@@ -116,6 +117,12 @@ impl Default for LayerDef {
             front_width: 2000.0,
             seed: 1,
         }
+    }
+}
+
+impl CloudsDef {
+    pub fn wind(&self) -> [f32; 2] {
+        self.wind.unwrap_or([3.0, 1.0])
     }
 }
 
@@ -188,6 +195,41 @@ pub struct CloudState {
     pub uniform: CloudUniform,
     /// Map generation the weather map was built for.
     built: u32,
+    /// The weather map on the CPU (for the thermals under the cumulus, see air.rs).
+    pub weather: Option<std::sync::Arc<crate::air::Weather>>,
+}
+
+impl CloudState {
+    /// The clouds have been set up for this map generation.
+    pub fn ready_for(&self, generation: u32) -> bool {
+        self.built == generation
+    }
+
+    /// The first cumulus layer, for the thermals that feed it.
+    pub fn cumulus(&self) -> Option<crate::air::Cumulus> {
+        let def = self.def.as_ref()?;
+        let weather = self.weather.clone()?;
+        let (index, l) = def.layers.iter().take(3).enumerate().find(|(_, l)| l.kind == "cumulus")?;
+        let (tile, _, erode) = l.shape();
+        Some(crate::air::Cumulus {
+            index,
+            base: l.base,
+            top: l.top,
+            tile,
+            erode,
+            drift: Vec2::from(def.wind()),
+            weather,
+            noise: shape_noise(),
+            n: SHAPE_N,
+        })
+    }
+}
+
+/// The shape noise on the CPU (the same bytes the GPU texture holds).
+static SHAPE_NOISE: std::sync::OnceLock<std::sync::Arc<Vec<u8>>> = std::sync::OnceLock::new();
+
+pub fn shape_noise() -> std::sync::Arc<Vec<u8>> {
+    SHAPE_NOISE.get_or_init(|| std::sync::Arc::new(noise_bytes()[..SHAPE_N * SHAPE_N * SHAPE_N * 4].to_vec())).clone()
 }
 
 /// Textures shared by the cloud pass and the shaders that read the cloud shadow.
@@ -337,10 +379,10 @@ fn noise_cache() -> Option<std::path::PathBuf> {
 
 /// The shape (128³ RGBA: Perlin-Worley, then Worley fbm at 3 frequencies) and detail (32³ RGBA:
 /// Worley fbm at 3 frequencies) noise. Cached on disk (about 8.5 MB).
-fn noise_textures() -> (Image, Image) {
+fn noise_bytes() -> Vec<u8> {
     let n1 = SHAPE_N * SHAPE_N * SHAPE_N * 4;
     let n2 = DETAIL_N * DETAIL_N * DETAIL_N * 4;
-    let bytes = noise_cache().and_then(|p| std::fs::read(p).ok()).filter(|b| b.len() == n1 + n2).unwrap_or_else(|| {
+    noise_cache().and_then(|p| std::fs::read(p).ok()).filter(|b| b.len() == n1 + n2).unwrap_or_else(|| {
         let t0 = std::time::Instant::now();
         let generate = |n: usize, f: &(dyn Fn(Vec3) -> [u8; 4] + Sync)| -> Vec<u8> {
             let mut out = vec![0u8; n * n * n * 4];
@@ -375,7 +417,13 @@ fn noise_textures() -> (Image, Image) {
             let _ = std::fs::write(p, &shape);
         }
         shape
-    });
+    })
+}
+
+fn noise_textures() -> (Image, Image) {
+    let n1 = SHAPE_N * SHAPE_N * SHAPE_N * 4;
+    let bytes = noise_bytes();
+    let _ = SHAPE_NOISE.set(std::sync::Arc::new(bytes[..n1].to_vec()));
     let make = |n: usize, data: Vec<u8>| {
         let mut img = Image::new(
             Extent3d { width: n as u32, height: n as u32, depth_or_array_layers: n as u32 },
@@ -437,7 +485,13 @@ fn shadow_target() -> Image {
 /// Bake the weather map: per layer, the coverage at each point (0..1) from the layer's base
 /// coverage, large patches of more and less cloud, the mountains and the front; alpha = how
 /// tall the cumulus grow there (0..1 of the layer).
+#[cfg(test)]
 pub fn bake_weather(def: &CloudsDef, centre: Vec2, height: &(dyn Fn(f32, f32) -> f32 + Sync)) -> (Image, Vec2, f32) {
+    let w = bake_weather_data(def, centre, height);
+    (weather_image(w.res, &w.data), w.origin, w.size)
+}
+
+pub fn bake_weather_data(def: &CloudsDef, centre: Vec2, height: &(dyn Fn(f32, f32) -> f32 + Sync)) -> crate::air::Weather {
     let res = 512usize;
     let size = def.extent;
     let origin = centre - Vec2::splat(size * 0.5);
@@ -482,7 +536,7 @@ pub fn bake_weather(def: &CloudsDef, centre: Vec2, height: &(dyn Fn(f32, f32) ->
             });
         }
     });
-    (weather_image(res, &data), origin, size)
+    crate::air::Weather { res, origin, size, data }
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -495,22 +549,24 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 // ---------------------------------------------------------------------------
 
 /// On a map (re)load: bake the weather map for its clouds.
-fn setup_clouds(outdoor: Res<crate::terrain::Outdoor>, mut state: ResMut<CloudState>, textures: Res<CloudTextures>, mut images: ResMut<Assets<Image>>) {
+pub(crate) fn setup_clouds(outdoor: Res<crate::terrain::Outdoor>, mut state: ResMut<CloudState>, textures: Res<CloudTextures>, mut images: ResMut<Assets<Image>>) {
     if state.built == outdoor.generation {
         return;
     }
     state.built = outdoor.generation;
     state.def = outdoor.clouds.clone().filter(|d| !d.layers.is_empty());
+    state.weather = None;
     let Some(def) = state.def.clone() else { return };
     let t0 = std::time::Instant::now();
     let terrain = outdoor.terrain.clone();
     let centre = terrain.as_ref().and_then(|t| t.hills.as_ref().map(|h| h.spawn.xz())).unwrap_or(Vec2::ZERO);
     let h = move |x: f32, z: f32| terrain.as_ref().map_or(0.0, |t| t.height(x, z));
-    let (img, origin, size) = bake_weather(&def, centre, &h);
+    let weather = bake_weather_data(&def, centre, &h);
     if let Some(mut w) = images.get_mut(&textures.weather) {
-        *w = img;
+        *w = weather_image(weather.res, &weather.data);
     }
-    state.uniform.weather = Vec4::new(origin.x, origin.y, size, 0.0);
+    state.uniform.weather = Vec4::new(weather.origin.x, weather.origin.y, weather.size, 0.0);
+    state.weather = Some(std::sync::Arc::new(weather));
     info!("clouds: weather map baked in {:.2}s", t0.elapsed().as_secs_f32());
 }
 
@@ -595,7 +651,7 @@ fn update_clouds(
     u.frame.x = (u.frame.x + 1.0) % 1024.0;
     u.params = Vec4::new(80_000.0, def.visibility, quality.cloud_steps, if def.shadows { 1.0 } else { 0.0 });
     u.frame.y = if quality.clouds_full_res { 1.0 } else { 2.0 };
-    let w = Vec2::from(def.wind) * tsec;
+    let w = Vec2::from(def.wind()) * tsec;
     u.wind = Vec4::new(-w.x, -w.y, -w.x * 1.3, -w.y * 1.3);
     for (i, l) in def.layers.iter().take(3).enumerate() {
         let (tile, detail, erode) = l.shape();
@@ -603,7 +659,7 @@ fn update_clouds(
         u.lb[i] = Vec4::new(l.kind_index(), tile, detail, erode);
         // cirrus: long streaks along the wind
         let stretch = if l.kind == "cirrus" { 5.0 } else { 1.0 };
-        u.lc[i] = Vec4::new(stretch, def.wind[1].atan2(def.wind[0]), 0.0, 0.0);
+        u.lc[i] = Vec4::new(stretch, def.wind()[1].atan2(def.wind()[0]), 0.0, 0.0);
     }
     let texel = 2.0 * SHADOW_HALF / SHADOW_RES as f32;
     let local = frame.2.inverse() * camp;

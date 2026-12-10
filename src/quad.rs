@@ -58,6 +58,9 @@ pub struct QuadState {
     pub held: bool,
     /// Seconds since the hand launch while launch mode is still holding the climb (< 0 = off).
     pub launch: f32,
+    /// The mean air movement here (wind, thermals, ridge lift; m/s), and the air sampler.
+    pub wind: Vec3,
+    pub(crate) air: crate::air::Probe,
 }
 
 impl QuadState {
@@ -105,6 +108,8 @@ impl Default for QuadState {
             gust: Vec3::ZERO,
             held: false,
             launch: -1.0,
+            wind: Vec3::ZERO,
+            air: crate::air::Probe::default(),
         }
     }
 }
@@ -159,16 +164,20 @@ fn step_physics(
     cfg: Res<Config>,
     sticks: Res<Sticks>,
     colliders: Res<Colliders>,
+    air: Res<crate::air::Air>,
     mut q: ResMut<QuadState>,
 ) {
-    step(&mut q, &cfg, &sticks, &colliders, time.delta_secs());
+    step(&mut q, &cfg, &sticks, &colliders, &air, time.delta_secs());
 }
 
 /// Pure physics tick, separated from the ECS so it can be unit-tested.
-pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Colliders, dt: f32) {
+pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Colliders, air: &crate::air::Air, dt: f32) {
     if let Some(w) = &cfg.quad.wing {
-        return crate::plane::step(q, cfg, w, sticks, colliders, dt);
+        return crate::plane::step(q, cfg, w, sticks, colliders, air, dt);
     }
+    crate::air::update(q, air, 0.0, dt);
+    // velocity through the air (what the props and the frame feel)
+    let rel = q.vel - q.wind - q.gust;
     let qc = &cfg.quad;
     let rc = &cfg.rates;
     q.prev_pos = q.pos;
@@ -268,7 +277,7 @@ pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Collid
 
     // --- Aerodynamic thrust modifiers ---
     let up = q.rot * Vec3::Y;
-    let inflow = q.vel.dot(up);
+    let inflow = rel.dot(up);
     let inflow_scale = (1.0 - inflow / qc.inflow_max).clamp(0.2, 1.3);
     let height = q.pos.y - qc.radius;
     let ground_effect = if height < 0.12 { 1.0 + 0.2 * (1.0 - height / 0.12).max(0.0) * up.y.max(0.0) } else { 1.0 };
@@ -276,7 +285,7 @@ pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Collid
     // (worst around the induced velocity: vortex ring state). Edgewise speed carries them into clean air.
     let descent = (-inflow / qc.induced_velocity.max(0.1)).max(0.0);
     let vrs = descent * descent * (2.0 * (1.0 - descent)).exp();
-    let edgewise = (q.vel - up * inflow).length();
+    let edgewise = (rel - up * inflow).length();
     let clean_air = (-edgewise / 5.0).exp();
     let loaded = (0.2 + q.motor).min(1.0); // wobble needs the props to be working
     q.propwash = if q.armed && !q.turtle { (vrs * clean_air * loaded * qc.propwash).min(1.5) } else { 0.0 };
@@ -296,7 +305,7 @@ pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Collid
     }
     torque -= q.omega * qc.rot_damping;
 
-    let v_body = q.rot.inverse() * q.vel;
+    let v_body = q.rot.inverse() * rel;
     let dq = Vec3::from(qc.drag_quad);
     let dl = Vec3::from(qc.drag_lin);
     let drag_body = -(dq * v_body.abs() * v_body + dl * v_body);
@@ -512,7 +521,7 @@ mod tests {
     fn sim(cfg: &Config, q: &mut QuadState, sticks: Sticks, secs: f32) {
         let walls = Colliders(vec![], None);
         for _ in 0..(secs * PHYSICS_HZ as f32) as usize {
-            step(q, cfg, &sticks, &walls, 1.0 / PHYSICS_HZ as f32);
+            step(q, cfg, &sticks, &walls, &crate::air::Air::calm(), 1.0 / PHYSICS_HZ as f32);
         }
     }
 
@@ -559,7 +568,7 @@ mod tests {
         sim(cfg, &mut q, s, 0.05); // let motors spool
         let (mut sum, mut n, mut peak) = (0.0, 0, 0.0f32);
         for _ in 0..200 {
-            step(&mut q, cfg, &s, &Colliders(vec![], None), 1.0 / PHYSICS_HZ as f32);
+            step(&mut q, cfg, &s, &Colliders(vec![], None), &crate::air::Air::calm(), 1.0 / PHYSICS_HZ as f32);
             let w = q.omega;
             sum += w.x * w.x + w.z * w.z;
             n += 1;
@@ -596,7 +605,7 @@ mod tests {
         s.arm_switch = true;
         let (mut t90, mut peak) = (f32::NAN, 0.0f32);
         for k in 0..250 {
-            step(&mut q, cfg, &s, &Colliders(vec![], None), 1.0 / PHYSICS_HZ as f32);
+            step(&mut q, cfg, &s, &Colliders(vec![], None), &crate::air::Air::calm(), 1.0 / PHYSICS_HZ as f32);
             let w = q.omega[axis].abs().to_degrees();
             if t90.is_nan() && w >= 0.9 * target_dps {
                 t90 = k as f32 * 2.0;
@@ -669,7 +678,7 @@ mod tests {
         q.rot = Quat::from_rotation_z(std::f32::consts::PI); // upside down on the floor
         let run = |q: &mut QuadState, s: Sticks, secs: f32| {
             for _ in 0..(secs * PHYSICS_HZ as f32) as usize {
-                step(q, &cfg, &s, &floor, 1.0 / PHYSICS_HZ as f32);
+                step(q, &cfg, &s, &floor, &crate::air::Air::calm(), 1.0 / PHYSICS_HZ as f32);
             }
         };
         run(&mut q, Sticks::default(), 0.05);

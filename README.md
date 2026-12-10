@@ -49,6 +49,13 @@ defaults fit a Radiomaster Pocket (EdgeTX, AETR, arm on CH5).
 - Motor sound synthesized from each motor's RPM.
 - Gate courses with lap timing, a best-lap ghost, and DVR recording via ffmpeg.
 
+## Multiplayer (LAN)
+
+One pilot sets *Multiplayer* to `host` in the Esc menu, the others to `join`: they find the host
+on the LAN (or set `[multiplayer] address = "192.168.1.20:7777"`). Everyone sees the other quads
+with name tags (`name`, default your user name) and a leaderboard of laps and best laps; joining
+pilots fly the host's map. It's UDP on port 7777 (`port`).
+
 ## Training
 
 Main menu → Training: seven lessons on an open field, each checked as you fly: hover in a ball

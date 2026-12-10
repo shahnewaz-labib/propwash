@@ -41,6 +41,8 @@ pub struct Config {
     pub input: InputConfig,
     /// GoPro mode (`video.system = "gopro"`): what the onboard action camera records.
     pub gopro: GoproConfig,
+    /// LAN multiplayer.
+    pub multiplayer: crate::net::NetConfig,
     /// The parts of the "custom" drone (main menu: Drone = Custom build).
     pub build: crate::builder::BuildConfig,
 }
@@ -617,6 +619,7 @@ impl Default for Config {
             input: InputConfig::default(),
             gopro: GoproConfig::default(),
             build: Default::default(),
+            multiplayer: Default::default(),
         }
     }
 }

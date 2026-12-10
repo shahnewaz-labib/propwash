@@ -585,6 +585,7 @@ fn handle_reset(
     mut race: ResMut<RaceState>,
     mut kb: ResMut<KeyboardState>,
     mut trail: ResMut<Trail>,
+    offset: Option<Res<crate::net::SpawnOffset>>,
 ) {
     if map.is_changed() {
         *trail = Trail::default();
@@ -610,6 +611,12 @@ fn handle_reset(
     if sticks.reset || sticks.respawn || map.is_changed() || q.pos.y < -20.0 {
         let crashes = if map.is_changed() { 0 } else { q.crashes };
         *q = QuadState { crashes, ..QuadState::at_spawn(&map, &cfg.quad) };
+        // in multiplayer, joining pilots line up beside the launch
+        if let Some(o) = offset.filter(|o| o.0 != 0.0) {
+            let right = Quat::from_rotation_y(map.spawn_yaw.to_radians()) * Vec3::X;
+            q.pos += right * o.0 * (cfg.quad.radius * 8.0).max(0.4);
+            q.prev_pos = q.pos;
+        }
         race.next_gate = 0;
         race.lap_start = None;
         race.resets += 1;

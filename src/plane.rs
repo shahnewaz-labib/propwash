@@ -72,7 +72,12 @@ pub fn step(q: &mut QuadState, cfg: &Config, w: &WingConfig, sticks: &Sticks, co
     // --- Air data ---
     // The wind, thermals and ridge lift where the plane is, plus gusts (light chop always, more
     // in wind, around thermals and in the lee of hills). See air.rs.
-    crate::air::update(q, air_field, w.turbulence, dt);
+    let calm = crate::air::Air::default();
+    if cfg.wind {
+        crate::air::update(q, air_field, w.turbulence, dt);
+    } else {
+        crate::air::update(q, &calm, 0.0, dt);
+    }
     let air = q.vel - q.wind - if q.held { Vec3::ZERO } else { q.gust };
     let vb = q.rot.inverse() * air;
     // aerospace body frame: u forward, v right, w down
@@ -162,7 +167,7 @@ pub fn step(q: &mut QuadState, cfg: &Config, w: &WingConfig, sticks: &Sticks, co
     let current = qc.max_current * n.powi(3) * unload;
     q.current = current;
     q.mah_used += current * dt / 3.6;
-    let soc = (1.0 - q.mah_used / qc.battery_mah).clamp(0.0, 1.0);
+    let soc = if cfg.infinite_battery { 1.0 } else { (1.0 - q.mah_used / qc.battery_mah).clamp(0.0, 1.0) };
     let knee = if soc < 0.1 { (0.1 - soc) * 4.0 } else { 0.0 };
     let ocv = 3.15 + 1.05 * soc - knee;
     q.voltage = (ocv - current * qc.internal_resistance / qc.cells.max(1) as f32).max(2.8);

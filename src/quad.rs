@@ -175,7 +175,8 @@ pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Collid
     if let Some(w) = &cfg.quad.wing {
         return crate::plane::step(q, cfg, w, sticks, colliders, air, dt);
     }
-    crate::air::update(q, air, 0.0, dt);
+    let calm = crate::air::Air::default();
+    crate::air::update(q, if cfg.wind { air } else { &calm }, 0.0, dt);
     // velocity through the air (what the props and the frame feel)
     let rel = q.vel - q.wind - q.gust;
     let qc = &cfg.quad;
@@ -268,7 +269,7 @@ pub fn step(q: &mut QuadState, cfg: &Config, sticks: &Sticks, colliders: &Collid
     let current: f32 = q.motors.iter().map(|m| qc.max_current * 0.25 * m.max(0.0).powf(1.5)).sum();
     q.current = current;
     q.mah_used += current * dt / 3.6;
-    let soc = (1.0 - q.mah_used / qc.battery_mah).clamp(0.0, 1.0);
+    let soc = if cfg.infinite_battery { 1.0 } else { (1.0 - q.mah_used / qc.battery_mah).clamp(0.0, 1.0) };
     // LiHV-ish curve: 4.35 V full, flat middle, knee below 10%.
     let knee = if soc < 0.1 { (0.1 - soc) * 4.0 } else { 0.0 };
     let ocv = 3.3 + 1.05 * soc - knee;
@@ -534,6 +535,47 @@ mod tests {
         sim(cfg, &mut q, s, 0.01);
         assert!(q.armed);
         q
+    }
+
+    #[test]
+    fn infinite_battery_never_runs_down() {
+        let mut cfg = Config::default();
+        let punch = Sticks { arm_switch: true, angle_mode: true, throttle: 0.9, ..default() };
+        let mut q = armed(&cfg);
+        q.mah_used = cfg.quad.battery_mah * 0.98; // all but flat
+        sim(&cfg, &mut q, punch, 0.2);
+        let flat = q.voltage;
+        cfg.infinite_battery = true;
+        let mut q = armed(&cfg);
+        q.mah_used = cfg.quad.battery_mah * 0.98;
+        sim(&cfg, &mut q, punch, 0.2);
+        let full_sag = q.voltage;
+        sim(&cfg, &mut q, Sticks { throttle: 0.0, ..punch }, 0.5);
+        println!("punch on a flat pack {flat:.2} V/cell, infinite {full_sag:.2} V/cell, resting {:.2} V/cell, {:.0} mAh counted", q.voltage, q.mah_used);
+        assert!(full_sag > flat + 0.4);
+        assert!(q.voltage > 4.2);
+        assert!(q.mah_used > cfg.quad.battery_mah * 0.98 + 0.5, "the OSD still counts what was used");
+    }
+
+    #[test]
+    fn wind_off_means_still_air() {
+        let def = crate::air::WindDef { speed: 8.0, from: 270.0, thermals: 3.0, ..default() };
+        let air = crate::air::Air { field: Some(std::sync::Arc::new(crate::air::AirField { def, ground: None, sea_level: -100.0, cumulus: None })), ..default() };
+        let walls = Colliders(vec![], None);
+        let hover = Sticks { arm_switch: true, angle_mode: true, throttle: 0.0, ..default() };
+        for wind in [true, false] {
+            let cfg = Config { wind, ..default() };
+            let mut q = armed(&cfg);
+            q.pos.y = 30.0;
+            for _ in 0..PHYSICS_HZ as usize {
+                step(&mut q, &cfg, &hover, &walls, &air, 1.0 / PHYSICS_HZ as f32);
+            }
+            println!("wind {wind}: air {:.2?} gust {:.2?}", q.wind, q.gust);
+            assert_eq!(q.wind.length() > 1.0, wind);
+            if !wind {
+                assert!(q.gust.length() < 1e-3);
+            }
+        }
     }
 
     #[test]

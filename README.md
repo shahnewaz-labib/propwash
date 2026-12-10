@@ -80,7 +80,9 @@ Other keys:
   - A rate PID controller and a Betaflight-style mixer with airmode.
   - Real torque and inertia: yaw authority is weak on punch-outs, and flips slow down at full
     throttle.
-  - Battery sag, duct inflow, ground effect, per-axis drag.
+  - Battery sag, duct inflow, ground effect, per-axis drag. *Infinite battery* in the Esc menu
+    (`infinite_battery = true`) keeps the pack full: it still sags on a punch but never runs
+    down.
 - **Propwash:** turbulence when you descend into your own prop wash, plus thrust loss in
   vortex-ring conditions.
 - **Angle mode:** self-levelling like Betaflight ANGLE. **Turtle mode:** arm upside down with
@@ -125,6 +127,7 @@ Other keys:
   - The Dolphin can soar: circle in a strong thermal with the motor off and it climbs. Ground
     speed and airspeed differ with the wind, and launching into the wind gets you flying
     sooner. Quads drift in the wind too.
+  - *Wind and thermals* in the Esc menu (`wind = false`) turns all of it off for dead-calm air.
 - **Radio link:** RSSI and LQ from the same distance-and-walls model.
 - **Motor sound:** synthesized live from each motor's RPM. Each motor has a 3-blade buzz and a
   6-pole-pair motor whine, with flight-controller RPM jitter that makes the warble. On top of
@@ -156,6 +159,7 @@ in a later version, they get merged into your existing file automatically.
 | Section | What's in it |
 |---|---|
 | `map` | Map file to fly, e.g. `"maps/garage.toml"` (`""` is the built-in house) |
+| `infinite_battery`, `wind` | A pack that never runs down (off); moving air outdoors (on) |
 | `[quad]` | Mass, thrust, motor lag, inertia, PID gains, drag, battery, propwash, `small_angle`, turtle power |
 | `[rates]` | `kind = "actual"` (center/max/expo) or `"betaflight"` (rc_rate/super_rate/expo); throttle mid, expo and limit |
 | `[angle]` | Tilt limit, levelling strength, start in angle mode |

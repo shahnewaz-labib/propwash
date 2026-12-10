@@ -497,7 +497,7 @@ fn draw_osd(
         }
         // wind (an estimate on a real wing; here the true horizontal wind): an arrow for where
         // it blows relative to the nose, and its speed
-        if let Some((x, y)) = el_gps("wind").filter(|_| outdoor.wind.is_some()) {
+        if let Some((x, y)) = el_gps("wind").filter(|_| outdoor.wind.is_some() && cfg.wind) {
             let w = Vec2::new(q.wind.x, q.wind.z);
             let to = w.x.atan2(-w.y).to_degrees();
             let rel = (to - heading).rem_euclid(360.0);

@@ -14,6 +14,10 @@ pub struct Config {
     pub drone: String,
     /// Fly a ghost of your best lap on each map.
     pub ghost: bool,
+    /// The pack never runs down: voltage still sags under load but always recovers to full.
+    pub infinite_battery: bool,
+    /// Moving air outdoors (wind, gusts, thermals, ridge lift). Off = dead calm.
+    pub wind: bool,
     /// Where F9 DVR recordings go.
     pub dvr_dir: String,
     pub quad: QuadConfig,
@@ -571,6 +575,8 @@ impl Default for Config {
             map: String::new(),
             drone: "meteor75".into(),
             ghost: true,
+            infinite_battery: false,
+            wind: true,
             dvr_dir: "~/Videos/fpv/sim".into(),
             quad: QuadConfig::default(),
             rates: RatesConfig::default(),

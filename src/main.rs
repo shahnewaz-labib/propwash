@@ -18,6 +18,7 @@ mod osd;
 mod plane;
 mod quality;
 mod quad;
+mod race;
 mod radio;
 mod replay;
 mod settings;
@@ -95,7 +96,9 @@ fn main() {
         window_size = Some(b.window_size());
     }
     let mut app = App::new();
-    let start = if tour.is_some() || bench.is_some() { menu::AppState::Loading } else { menu::AppState::Menu };
+    // --fly skips the main menu
+    let fly = args.iter().any(|a| a == "--fly");
+    let start = if tour.is_some() || bench.is_some() || fly { menu::AppState::Loading } else { menu::AppState::Menu };
     app
         // Radios are read through our own gilrs instance (radio.rs), which handles hotplug.
         .add_plugins(DefaultPlugins.build().disable::<bevy::gilrs::GilrsPlugin>().set(WindowPlugin {
@@ -118,7 +121,7 @@ fn main() {
         .insert_resource(cfg)
         .add_plugins((radio::RadioPlugin, input::InputPlugin, world::WorldPlugin, quad::QuadPlugin, hud::HudPlugin, osd::OsdPlugin, video::VideoPlugin, sound::SoundPlugin))
         .insert_state(start)
-        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin, clouds::CloudsPlugin, menu::MenuPlugin, air::AirPlugin, loading::LoadingPlugin, blur::BlurPlugin, calibrate::CalibratePlugin))
+        .add_plugins((replay::ReplayPlugin, settings::SettingsPlugin, terrain::TerrainPlugin, clouds::CloudsPlugin, menu::MenuPlugin, air::AirPlugin, loading::LoadingPlugin, blur::BlurPlugin, calibrate::CalibratePlugin, race::RacePlugin))
         .add_plugins((bevy::post_process::auto_exposure::AutoExposurePlugin, quality::QualityPlugin))
         .add_plugins(fps_logging);
     if let Some(t) = tour {
@@ -129,6 +132,10 @@ fn main() {
             app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
         }
         app.insert_resource(b).add_plugins(bench::BenchPlugin);
+    }
+    if let Some(path) = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)) {
+        let after = args.iter().position(|a| a == "--after").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(4.0);
+        app.add_plugins(ScreenshotAfter { path: path.clone(), after });
     }
     if let AppExit::Error(code) = app.run() {
         std::process::exit(code.get() as i32);
@@ -142,5 +149,41 @@ fn fps_logging(app: &mut App) {
             bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(),
             bevy::diagnostic::LogDiagnosticsPlugin::default(),
         ));
+    }
+}
+
+/// `--screenshot out.png [--after secs]`: save the window (UI included) that long into the
+/// flight, then quit. For checking on-screen things without anyone at the keyboard.
+#[derive(Resource, Clone)]
+struct ScreenshotAfter {
+    path: String,
+    after: f32,
+}
+
+impl Plugin for ScreenshotAfter {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(self.clone()).add_systems(Update, screenshot_after.run_if(in_state(menu::AppState::Flying)));
+    }
+}
+
+fn screenshot_after(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    shot: Res<ScreenshotAfter>,
+    mut flying_for: Local<f32>,
+    mut taken: Local<Option<f32>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+    *flying_for += time.delta_secs();
+    match *taken {
+        None if *flying_for >= shot.after => {
+            commands.spawn(Screenshot::primary_window()).observe(save_to_disk(shot.path.clone()));
+            *taken = Some(*flying_for);
+        }
+        Some(t) if *flying_for - t > 1.0 => {
+            exit.write(AppExit::Success);
+        }
+        _ => {}
     }
 }

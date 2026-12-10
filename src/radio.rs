@@ -154,8 +154,8 @@ fn spawn_toast(mut commands: Commands) {
 /// What the toast says about a radio that just showed up.
 fn describe(pad: &Pad, ic: &crate::config::InputConfig) -> String {
     let mut s = format!("RADIO CONNECTED\n{}\n", pad.name);
-    let id = pad.usb_id.map_or(String::new(), |(v, p)| format!("  ·  USB {v:04x}:{p:04x}"));
-    s += &format!("{} axis{}{id}\n", pad.axes.len(), if pad.axes.len() == 1 { "" } else { "es" });
+    let id = pad.usb_id.map_or(String::new(), |(v, p)| format!("  -  USB {v:04x}:{p:04x}"));
+    s += &format!("{} {}{id}\n", pad.axes.len(), if pad.axes.len() == 1 { "axis" } else { "axes" });
     let sticks = [&ic.throttle, &ic.roll, &ic.pitch, &ic.yaw];
     let mapped = sticks.iter().all(|b| pad.axes.contains_key(&b.axis));
     let arm = if !ic.arm_axis.is_empty() && pad.axes.contains_key(&ic.arm_axis) {

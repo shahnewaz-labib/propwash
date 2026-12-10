@@ -9,6 +9,7 @@ cargo run --release                             # fly
 cargo run --release -- --map maps/garage.toml   # fly a map without changing the config
 cargo run --release -- --import-bf diff.txt     # rates/OSD from a Betaflight `diff all`
 cargo run --release -- --tour out.mp4 --map maps/garage.toml   # render a fly-through video
+cargo run --release -- --fly --screenshot a.png --after 5       # skip the menu; save the screen
 ```
 
 ## Controls
@@ -51,6 +52,8 @@ menu). Handy ones:
 - `infinite_battery = true`: the pack never runs down (it still sags on a punch).
 - `wind = false`: dead-calm air, with no wind, gusts or thermals.
 - `crash_damage = true`: hard hits chip or break props (ducts take more).
+- `race_laps = 3`: on maps with gates, arm on the launch for a 3-2-1-GO race. Split times
+  against your best lap show at every gate; records go to `records/`. 0 = just practice.
 - `[rates]`, `[angle]`, `[camera]`: rates, tilt limit, uptilt and FOV.
 - `[video] system`: `"analog"`, `"digital"` or `"gopro"`. GoPro quality knobs are in `[gopro]`.
 - `[quad]`: the physics. Picking a drone in the menu loads its preset.

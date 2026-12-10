@@ -126,6 +126,15 @@ pub struct RaceState {
     pub best_lap: Option<f32>,
     pub laps: u32,
     pub sim_time: f64,
+    /// The last gate flown through in order, and when (for split times).
+    pub last_gate: Option<(usize, f64)>,
+    /// When a gate was flown through out of order (the one that should have been next was missed).
+    pub missed: Option<f64>,
+    /// A race countdown is on: the motors stay at idle.
+    pub hold: bool,
+    /// Counters that tell the race what happened: R (or a new map), and respawns.
+    pub resets: u32,
+    pub respawns: u32,
 }
 
 /// Where the quad has been lately, for respawning a moment back (see `respawn_point`).
@@ -211,8 +220,13 @@ fn step_physics(
     sticks: Res<Sticks>,
     colliders: Res<Colliders>,
     air: Res<crate::air::Air>,
+    race: Res<RaceState>,
     mut q: ResMut<QuadState>,
 ) {
+    let mut sticks = *sticks;
+    if race.hold {
+        sticks = Sticks { throttle: 0.0, roll: 0.0, pitch: 0.0, yaw: 0.0, ..sticks };
+    }
     step(&mut q, &cfg, &sticks, &colliders, &air, time.delta_secs());
 }
 
@@ -540,11 +554,15 @@ fn race_gates(time: Res<Time>, course: Option<Res<Course>>, mut q: ResMut<QuadSt
     if course.gates.is_empty() {
         return;
     }
+    let now = race.sim_time;
     let g = &course.gates[race.next_gate];
     if !g.crossed(q.prev_pos, q.pos) {
+        if course.gates.iter().enumerate().any(|(i, g)| i != race.next_gate && g.crossed(q.prev_pos, q.pos)) {
+            race.missed = Some(now);
+        }
         return;
     }
-    let now = race.sim_time;
+    race.last_gate = Some((race.next_gate, now));
     if race.next_gate == 0 {
         if let Some(start) = race.lap_start {
             let lap = (now - start) as f32;
@@ -583,6 +601,7 @@ fn handle_reset(
             q.airspeed = vel.length();
         }
         race.lap_start = None;
+        race.respawns += 1;
         return;
     }
     // R, a new map, falling off the edge of an outdoor map, or nowhere to respawn yet.
@@ -591,6 +610,7 @@ fn handle_reset(
         *q = QuadState { crashes, ..QuadState::at_spawn(&map, &cfg.quad) };
         race.next_gate = 0;
         race.lap_start = None;
+        race.resets += 1;
         kb.armed = false;
         kb.throttle = 0.0;
     }

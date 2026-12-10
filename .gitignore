@@ -6,3 +6,4 @@ ghosts/
 *.wav
 *.mp4
 bench/latest-*.toml
+records/

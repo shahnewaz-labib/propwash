@@ -16,6 +16,8 @@ pub struct Config {
     pub ghost: bool,
     /// The pack never runs down: voltage still sags under load but always recovers to full.
     pub infinite_battery: bool,
+    /// Laps in a race on maps with gates (arm on the launch for the countdown); 0 = just practice.
+    pub race_laps: u32,
     /// Hard crashes chip and break props (R for a fresh quad).
     pub crash_damage: bool,
     /// Moving air outdoors (wind, gusts, thermals, ridge lift). Off = dead calm.
@@ -586,6 +588,7 @@ impl Default for Config {
             ghost: true,
             infinite_battery: false,
             crash_damage: false,
+            race_laps: 3,
             wind: true,
             dvr_dir: "~/Videos/fpv/sim".into(),
             quad: QuadConfig::default(),

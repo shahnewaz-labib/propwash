@@ -1,7 +1,7 @@
 # propwash
 
-An FPV simulator in Rust + Bevy 0.20. Fly a Meteor75 Pro tiny whoop, a 6S 5" freestyle quad or
-an AtomRC Dolphin FPV plane, through analog goggles (real Betaflight OSD font, fisheye, breakup),
+An FPV simulator in Rust + Bevy 0.20. Fly a Meteor75 Pro tiny whoop, a 6S 5" freestyle quad, or
+one of three FPV planes (an AtomRC Dolphin, an AR Wing Pro flying wing, a 1.5 m motor glider), through analog goggles (real Betaflight OSD font, fisheye, breakup),
 a digital HD feed, or a clean GoPro-style camera.
 
 ```sh
@@ -24,7 +24,7 @@ cargo run --release -- --fly --screenshot a.png --after 5       # skip the menu;
 | Back to launch | hold `reset_button` | R |
 | Respawn a moment back | tap `reset_button` | Backspace |
 
-Esc/Tab: settings (pauses) · V: instant replay · O: stick overlay · C: line-of-sight view ·
+Esc/Tab: settings (pauses) · V: instant replay · O: stick overlay · C: view (FPV, tail cam on planes, line of sight) ·
 N: sound · F1: radio setup · F3: FPS · F9: DVR · Ctrl+Q: quit.
 
 **Instant replay (V):** the last two minutes, from 10 s back, through the FPV camera (OSD and
@@ -41,8 +41,9 @@ defaults fit a Radiomaster Pocket (EdgeTX, AETR, arm on CH5).
 - 500 Hz flight model: four motors with spin-up lag, rate PID and an airmode mixer, real
   torque and inertia, battery sag, ground effect, propwash. Angle mode and turtle mode work
   like Betaflight's.
-- The Dolphin flies a real fixed-wing model through an INAV-like controller (ANGLE, ACRO,
-  hand launch). It can soar in thermals.
+- The planes fly a real fixed-wing model through an INAV-like controller (ANGLE, ACRO,
+  hand launch) and can soar in thermals. Their ailerons, elevons, ruddervators, elevator and
+  rudder move with the servo outputs: watch them from the tail cam (C, or `--view tail`).
 - Outdoors: wind that grows with height, gusts, thermals under the visible cumulus, ridge lift.
 - Video link from VTX power, distance and walls: analog breakup, or digital bitrate drops and
   freezes. Betaflight OSD with warnings, stats and INAV-style GPS data.

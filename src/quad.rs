@@ -188,7 +188,7 @@ impl Plugin for QuadPlugin {
             .init_resource::<Trail>()
             .add_systems(Update, spawn_quad)
             .add_systems(FixedUpdate, (step_physics, race_gates).chain().run_if(in_state(crate::menu::AppState::Flying)).run_if(not(resource_exists::<crate::bench::Bench>)))
-            .add_systems(Update, (handle_reset, sync_transform, highlight_next_gate));
+            .add_systems(Update, (handle_reset, sync_transform, highlight_next_gate, crate::drones::animate_surfaces));
     }
 }
 

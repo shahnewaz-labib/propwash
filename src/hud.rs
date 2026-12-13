@@ -22,9 +22,16 @@ struct FpsWindow {
 #[derive(Resource, Default)]
 pub(crate) struct View {
     line_of_sight: bool,
+    /// Planes: the camera on the tail, looking forward over the airframe.
+    tail: bool,
 }
 
 impl View {
+    /// The view to start in (`--view tail|los`).
+    pub fn starting(tail: bool, line_of_sight: bool) -> Self {
+        Self { line_of_sight, tail: tail && !line_of_sight }
+    }
+
     pub fn line_of_sight(&self) -> bool {
         self.line_of_sight
     }
@@ -68,12 +75,23 @@ fn setup(mut commands: Commands, target: Res<crate::video::VideoTarget>) {
 
 fn toggles(
     keys: Res<ButtonInput<KeyCode>>,
+    cfg: Res<Config>,
     mut view: ResMut<View>,
     mut los: ResMut<crate::video::LineOfSight>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    // C: FPV -> tail cam (planes) -> line of sight -> FPV
     if keys.just_pressed(KeyCode::KeyC) {
-        view.line_of_sight = !view.line_of_sight;
+        let has_tail = crate::drones::by_id(&cfg.drone).tail_cam.is_some();
+        if view.line_of_sight {
+            view.line_of_sight = false;
+            view.tail = false;
+        } else if !view.tail && has_tail {
+            view.tail = true;
+        } else {
+            view.tail = false;
+            view.line_of_sight = true;
+        }
         los.0 = view.line_of_sight;
     }
     if keys.just_pressed(KeyCode::KeyQ) && (keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight)) {
@@ -93,8 +111,9 @@ pub(crate) fn update_camera(
     mut cam: Query<(&mut Transform, &mut Projection), With<FpvCamera>>,
     mut model: Query<&mut Visibility, With<crate::quad::Quad>>,
 ) {
+    let tail = if view.tail && !view.line_of_sight { crate::drones::by_id(&cfg.drone).tail_cam } else { None };
     for mut v in &mut model {
-        let want = if view.line_of_sight || over.0.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+        let want = if view.line_of_sight || over.0.is_some() || tail.is_some() { Visibility::Inherited } else { Visibility::Hidden };
         if *v != want {
             *v = want;
         }
@@ -118,6 +137,11 @@ pub(crate) fn update_camera(
         *t = Transform::from_translation(eye).looking_at(q.pos, Vec3::Y);
         // looking round from where you stand: pan around the vertical, then tilt
         t.rotation = head.pan * t.rotation * head.tilt;
+    } else if let Some((offset, tilt)) = tail {
+        // rigidly on the tail: shakes and banks with the airframe
+        t.translation = q.pos + q.rot * Vec3::from(offset);
+        t.rotation = q.rot * head.pan * Quat::from_rotation_x(tilt.to_radians()) * head.tilt;
+        *smooth = None;
     } else {
         let tilt = Quat::from_rotation_x(cfg.camera.uptilt.to_radians());
         // head tracking: the camera on a pan-tilt gimbal (pan around the frame's up axis)

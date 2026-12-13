@@ -161,6 +161,12 @@ fn main() {
         }
         app.insert_resource(b).add_plugins(bench::BenchPlugin);
     }
+    // --view tail|los: start on the plane's tail camera, or in line-of-sight view
+    if let Some(v) = args.iter().position(|a| a == "--view").and_then(|i| args.get(i + 1)) {
+        let los = v == "los";
+        app.insert_resource(hud::View::starting(v == "tail", los));
+        app.world_mut().resource_mut::<video::LineOfSight>().0 = los;
+    }
     if edit {
         app.world_mut().resource_mut::<editor::Editor>().open_on_start = true;
     }

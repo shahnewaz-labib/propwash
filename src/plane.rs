@@ -341,6 +341,39 @@ mod tests {
         assert!(q.vel.y < 0.0 && glide > 5.0 && q.airspeed > 10.0);
     }
 
+    /// Every plane in the hangar launches, cruises level, banks when asked, climbs and glides.
+    #[test]
+    fn every_plane_flies() {
+        for d in crate::drones::all().iter().filter(|d| (d.quad)().wing.is_some()) {
+            let mut cfg = Config::default();
+            crate::drones::select(&mut cfg, d.id);
+            let base = Sticks { arm_switch: true, angle_mode: true, ..default() };
+            let mut q = launched(&mut cfg);
+            run(&cfg, &mut q, Sticks { throttle: 0.55, ..base }, 25.0);
+            let cruise = q.airspeed;
+            let (bank, pitch) = euler(q.rot);
+            run(&cfg, &mut q, Sticks { throttle: 0.55, roll: 0.6, ..base }, 6.0);
+            let turn_bank = euler(q.rot).0.to_degrees();
+            run(&cfg, &mut q, Sticks { throttle: 0.55, ..base }, 4.0);
+            run(&cfg, &mut q, Sticks { throttle: 1.0, ..base }, 20.0);
+            let top = q.airspeed;
+            run(&cfg, &mut q, Sticks { throttle: 1.0, pitch: -1.0, ..base }, 6.0);
+            let climb = q.vel.y;
+            run(&cfg, &mut q, Sticks { throttle: 0.0, pitch: 0.2, ..base }, 20.0);
+            let glide = Vec2::new(q.vel.x, q.vel.z).length() / -q.vel.y;
+            println!(
+                "{}: cruise {:.0} km/h (pitch {:.1}), bank {turn_bank:.0} deg, top {:.0} km/h, climb {climb:.1} m/s, glide {:.0} km/h L/D {glide:.1}",
+                d.id, cruise * 3.6, pitch.to_degrees(), top * 3.6, q.airspeed * 3.6
+            );
+            assert!((8.0..26.0).contains(&cruise), "{} cruise {cruise}", d.id);
+            assert!(bank.abs() < 0.05, "{} not level", d.id);
+            assert!(turn_bank > 15.0, "{} doesn't bank", d.id);
+            assert!(top > cruise * 1.2, "{} top {top}", d.id);
+            assert!(climb > 2.0, "{} climb {climb}", d.id);
+            assert!(q.vel.y < 0.0 && glide > 5.0, "{} glide {glide}", d.id);
+        }
+    }
+
     #[test]
     fn angle_mode_turns_coordinated_and_holds_altitude() {
         let mut cfg = dolphin();

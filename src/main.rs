@@ -182,7 +182,13 @@ fn main() {
     if let Some(path) = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)) {
         let after = args.iter().position(|a| a == "--after").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(4.0);
         // (without --fly: of the main menu)
-        app.add_plugins(ScreenshotAfter { path: path.clone(), after, state: if start == menu::AppState::Menu { menu::AppState::Menu } else { menu::AppState::Flying } });
+        let state = if start == menu::AppState::Menu { menu::AppState::Menu } else { menu::AppState::Flying };
+        app.add_plugins(ScreenshotAfter { path: path.clone(), after, state });
+        // --keys "1:Space 1.5:W+2": keys pressed at those times (seconds into the screenshot's
+        // state, `+d` holds for d seconds), to set up the shot
+        if let Some(script) = args.iter().position(|a| a == "--keys").and_then(|i| args.get(i + 1)) {
+            app.insert_resource(KeyScript(parse_keys(script))).add_systems(PreUpdate, key_script.after(bevy::input::InputSystems).run_if(in_state(state)));
+        }
     }
     if let AppExit::Error(code) = app.run() {
         std::process::exit(code.get() as i32);
@@ -211,6 +217,54 @@ struct ScreenshotAfter {
 impl Plugin for ScreenshotAfter {
     fn build(&self, app: &mut App) {
         app.insert_resource(self.clone()).add_systems(Update, screenshot_after.run_if(in_state(self.state)));
+    }
+}
+
+/// Scripted key presses: (at, hold, key).
+#[derive(Resource)]
+struct KeyScript(Vec<(f32, f32, KeyCode)>);
+
+fn parse_keys(script: &str) -> Vec<(f32, f32, KeyCode)> {
+    script
+        .split_whitespace()
+        .filter_map(|item| {
+            let (at, rest) = item.split_once(':')?;
+            let (name, hold) = rest.split_once('+').map_or((rest, 0.0), |(n, h)| (n, h.parse().unwrap_or(0.0)));
+            let key = match name {
+                "Space" => KeyCode::Space,
+                "Enter" => KeyCode::Enter,
+                "Escape" => KeyCode::Escape,
+                "Tab" => KeyCode::Tab,
+                "Up" => KeyCode::ArrowUp,
+                "Down" => KeyCode::ArrowDown,
+                "Left" => KeyCode::ArrowLeft,
+                "Right" => KeyCode::ArrowRight,
+                "F1" => KeyCode::F1,
+                "F3" => KeyCode::F3,
+                n if n.len() == 1 && n.as_bytes()[0].is_ascii_digit() => [KeyCode::Digit0, KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8, KeyCode::Digit9][(n.as_bytes()[0] - b'0') as usize],
+                n if n.len() == 1 && n.as_bytes()[0].is_ascii_alphabetic() => [
+                    KeyCode::KeyA, KeyCode::KeyB, KeyCode::KeyC, KeyCode::KeyD, KeyCode::KeyE, KeyCode::KeyF, KeyCode::KeyG, KeyCode::KeyH, KeyCode::KeyI, KeyCode::KeyJ, KeyCode::KeyK, KeyCode::KeyL, KeyCode::KeyM,
+                    KeyCode::KeyN, KeyCode::KeyO, KeyCode::KeyP, KeyCode::KeyQ, KeyCode::KeyR, KeyCode::KeyS, KeyCode::KeyT, KeyCode::KeyU, KeyCode::KeyV, KeyCode::KeyW, KeyCode::KeyX, KeyCode::KeyY, KeyCode::KeyZ,
+                ][(n.as_bytes()[0].to_ascii_uppercase() - b'A') as usize],
+                _ => {
+                    eprintln!("--keys: unknown key {name}");
+                    return None;
+                }
+            };
+            Some((at.parse().ok()?, hold, key))
+        })
+        .collect()
+}
+
+fn key_script(script: Res<KeyScript>, time: Res<Time<Real>>, mut t: Local<f32>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+    let before = *t;
+    *t += time.delta_secs();
+    for &(at, hold, key) in &script.0 {
+        if *t >= at && *t < at + hold.max(0.0) + 1e-3 || before < at && *t >= at {
+            keys.press(key);
+        } else if before < at + hold + 0.05 && *t >= at + hold + 0.05 {
+            keys.release(key);
+        }
     }
 }
 

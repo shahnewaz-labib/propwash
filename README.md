@@ -4,13 +4,28 @@ An FPV simulator in Rust + Bevy 0.20. Fly a Meteor75 Pro tiny whoop, a 6S 5" fre
 one of three FPV planes (an AtomRC Dolphin, an AR Wing Pro flying wing, a 1.5 m motor glider), through analog goggles (real Betaflight OSD font, fisheye, breakup),
 a digital HD feed, or a clean GoPro-style camera.
 
+![The Dolphin banking over Cumulus Hills, from the tail camera](docs/shots/dolphin-tail.jpg)
+
 ```sh
 cargo run --release                             # fly
 cargo run --release -- --map maps/garage.toml   # fly a map without changing the config
 cargo run --release -- --import-bf diff.txt     # rates/OSD from a Betaflight `diff all`
 cargo run --release -- --tour out.mp4 --map maps/garage.toml   # render a fly-through video
 cargo run --release -- --fly --screenshot a.png --after 5       # skip the menu; save the screen
+cargo run --release -- --fly --screenshot a.png --after 9 --keys "0.5:Space 0.7:W+3 2.5:Down+5"
+                                                # ...with scripted keys (at seconds, +held for)
 ```
+
+| | |
+|---|---|
+| ![Main menu](docs/shots/menu.jpg) | ![Instant replay, chase camera](docs/shots/replay.jpg) |
+| Main menu, with a live preview of the craft | Instant replay from the chase camera |
+| ![Analog goggles, 5" in the warehouse](docs/shots/fs-fpv.jpg) | ![Meteor75 in the kids' room](docs/shots/whoop-fpv.jpg) |
+| Analog goggles: a 5" diving into the warehouse bando | Meteor75 whoop racing the kids' room course |
+| ![Glider over the Kobuleti coast](docs/shots/glider-tail.jpg) | ![Dolphin FPV, analog](docs/shots/dolphin-fpv.jpg) |
+| 1.5 m glider turning over the Kobuleti coast | The Dolphin's own FPV camera with a Betaflight-style OSD |
+| ![Settings over the tail cam](docs/shots/settings.jpg) | |
+| In-flight settings (Esc): rates, video, OSD and more, live | |
 
 ## Controls
 
